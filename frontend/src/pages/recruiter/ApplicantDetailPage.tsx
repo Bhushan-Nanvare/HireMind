@@ -39,6 +39,16 @@ const EVENT_LABELS: Record<string, string> = {
   COPY_PASTE: "Copied or pasted on the page",
   PASTE_BLOCKED_IN_ANSWER: "Tried to paste into the answer box (blocked)",
   SUSPICIOUS_TYPING_SPEED: "Typed an answer unusually fast",
+  FULLSCREEN_EXIT: "Left fullscreen mode",
+  WINDOW_BLUR: "Window lost focus",
+  NAVIGATION_AWAY: "Attempted to leave the page",
+  CAMERA_DENIED: "Camera access was denied",
+  CAMERA_LOST: "Camera disconnected during the session",
+  COPY_BLOCKED: "Copy or keyboard shortcut was blocked",
+  PASTE_BLOCKED: "Paste was blocked",
+  RIGHT_CLICK: "Right-click was blocked",
+  MULTIPLE_FACES: "Multiple faces detected in camera",
+  ANSWERED_TOO_FAST: "Answered questions unusually fast",
 };
 
 function eventDetail(metadata: Record<string, unknown> | null): string {

@@ -11,6 +11,9 @@ export interface TestSettings {
   passPercent: number;
   showResult: boolean;
   published: boolean;
+  requireCamera: boolean;
+  tabSwitchLimit: number;
+  allowFullscreenExit: boolean;
 }
 
 const MAX_POOL = 500;
@@ -82,6 +85,9 @@ export async function getTestForRecruiter(userId: string, jobId: string) {
       passPercent: test.passPercent,
       showResult: test.showResult,
       published: test.published,
+      requireCamera: test.requireCamera,
+      tabSwitchLimit: test.tabSwitchLimit,
+      allowFullscreenExit: test.allowFullscreenExit,
       attemptCount,
     },
     questions: questions.map((question) => ({

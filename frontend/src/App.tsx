@@ -39,8 +39,9 @@ export default function App() {
             <Route path="/candidate/jobs/:jobId" element={<JobDetailsPage />} />
             <Route path="/candidate/applications" element={<MyApplicationsPage />} />
             <Route path="/candidate/interview/:applicationId" element={<InterviewPage />} />
-            <Route path="/candidate/assessment/:applicationId" element={<AssessmentPage />} />
           </Route>
+          {/* Assessment runs in its own exam shell layout, no navbar */}
+          <Route path="/candidate/assessment/:applicationId" element={<AssessmentPage />} />
         </Route>
 
         <Route element={<RequireAuth role="RECRUITER" />}>

@@ -12,6 +12,9 @@ const settingsSchema = z.object({
   passPercent: z.number().int().min(0).max(100),
   showResult: z.boolean(),
   published: z.boolean(),
+  requireCamera: z.boolean(),
+  tabSwitchLimit: z.number().int().min(0).max(50),
+  allowFullscreenExit: z.boolean(),
 });
 
 const questionSchema = z
@@ -29,7 +32,14 @@ const questionSchema = z
 const questionsSchema = z.object({ questions: z.array(questionSchema).min(1).max(200) });
 const importSchema = z.object({ csv: z.string().min(1, "Paste or choose a CSV first").max(90_000) });
 const answerSchema = z.object({ selected: z.array(z.number().int().min(0).max(5)).max(6) });
-const eventSchema = z.object({ eventType: z.enum(["TAB_SWITCH", "COPY_PASTE"]) });
+const eventSchema = z.object({
+  eventType: z.enum([
+    "TAB_SWITCH", "COPY_PASTE", "FULLSCREEN_EXIT", "WINDOW_BLUR",
+    "NAVIGATION_AWAY", "CAMERA_DENIED", "CAMERA_LOST", "COPY_BLOCKED",
+    "PASTE_BLOCKED", "RIGHT_CLICK", "MULTIPLE_FACES",
+  ]),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+});
 
 const userId = (req: AuthRequest) => req.user!.userId;
 
@@ -89,7 +99,7 @@ export async function submitHandler(req: AuthRequest, res: Response) {
 }
 
 export async function eventHandler(req: AuthRequest, res: Response) {
-  const { eventType } = eventSchema.parse(req.body);
-  await attempts.logAttemptEvent(userId(req), getParam(req, "attemptId"), eventType);
+  const { eventType, metadata } = eventSchema.parse(req.body);
+  await attempts.logAttemptEvent(userId(req), getParam(req, "attemptId"), eventType, metadata);
   res.status(201).json({ success: true });
 }

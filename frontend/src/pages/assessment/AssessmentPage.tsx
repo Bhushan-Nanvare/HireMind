@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   getAssessmentOverview,
@@ -11,6 +11,7 @@ import {
 } from "../../api/mcqApi";
 import { buttonPrimary, buttonSecondary } from "../../components/common/styles";
 import { BackLink, Badge, Card, EmptyState, ErrorMessage, LoadingState, PageHeader } from "../../components/common/ui";
+import ExamShell from "../../components/exam/ExamShell";
 import { errorMessage } from "../../utils/errors";
 import { useApiData } from "../../utils/useApiData";
 import { useDocumentTitle } from "../../utils/useDocumentTitle";
@@ -43,7 +44,13 @@ function Result({ attempt }: { attempt: AttemptView }) {
   );
 }
 
-function Runner({ attempt, onFinished }: { attempt: AttemptView; onFinished: (view: AttemptView) => void }) {
+function Runner({
+  attempt,
+  onFinished,
+}: {
+  attempt: AttemptView;
+  onFinished: (view: AttemptView) => void;
+}) {
   const { questions } = attempt;
   const [index, setIndex] = useState(0);
   const [answers, setAnswers] = useState<Record<string, number[]>>(() =>
@@ -72,19 +79,6 @@ function Runner({ attempt, onFinished }: { attempt: AttemptView; onFinished: (vi
     }, 1000);
     return () => clearInterval(timer);
   }, [attempt.secondsLeft]);
-
-  useEffect(() => {
-    const onVisibility = () => {
-      if (document.hidden) logAssessmentEvent(attempt.id, "TAB_SWITCH");
-    };
-    const onCopy = () => logAssessmentEvent(attempt.id, "COPY_PASTE");
-    document.addEventListener("visibilitychange", onVisibility);
-    document.addEventListener("copy", onCopy);
-    return () => {
-      document.removeEventListener("visibilitychange", onVisibility);
-      document.removeEventListener("copy", onCopy);
-    };
-  }, [attempt.id]);
 
   function persist(questionId: string, selected: number[]) {
     pending.current.set(questionId, selected);
@@ -121,7 +115,6 @@ function Runner({ attempt, onFinished }: { attempt: AttemptView; onFinished: (vi
         for (const [questionId, selected] of pending.current) await saveAnswer(attempt.id, questionId, selected);
         pending.current.clear();
       } catch (err) {
-        // When time is up the server grades what it already has, so don't block on a failed resend
         if (!auto) throw err;
       }
       onFinished(await submitAssessment(attempt.id));
@@ -152,7 +145,7 @@ function Runner({ attempt, onFinished }: { attempt: AttemptView; onFinished: (vi
       </div>
 
       <Card>
-        <p className="leading-relaxed text-slate-900">{question.text}</p>
+        <p className="leading-relaxed text-slate-900" style={{ userSelect: "none" }}>{question.text}</p>
         {question.multiple && <p className="mt-1 text-xs text-slate-500">Select all that apply.</p>}
         <div className="mt-4 space-y-2" role={question.multiple ? "group" : "radiogroup"} aria-label="Answer options">
           {question.options.map((option, position) => {
@@ -255,16 +248,84 @@ function Runner({ attempt, onFinished }: { attempt: AttemptView; onFinished: (vi
   );
 }
 
+function SystemCheck({
+  requireCamera,
+  onReady,
+}: {
+  requireCamera: boolean;
+  onReady: () => void;
+}) {
+  const [cameraOk, setCameraOk] = useState(!requireCamera);
+  const [checking, setChecking] = useState(false);
+  const [cameraError, setCameraError] = useState("");
+
+  async function checkCamera() {
+    setChecking(true);
+    setCameraError("");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
+      stream.getTracks().forEach((t) => t.stop());
+      setCameraOk(true);
+    } catch {
+      setCameraError("Camera access was denied. Please allow camera access in your browser settings and try again.");
+    } finally {
+      setChecking(false);
+    }
+  }
+
+  useEffect(() => {
+    if (requireCamera) checkCamera();
+  }, [requireCamera]);
+
+  const ready = cameraOk;
+
+  return (
+    <Card>
+      <h2 className="font-semibold text-slate-900">System check</h2>
+      <p className="mt-2 text-sm text-slate-600">
+        Before starting, we need to verify your setup.
+      </p>
+      <ul className="mt-4 space-y-3">
+        <li className="flex items-center gap-3 text-sm">
+          <span className={`h-5 w-5 rounded-full flex items-center justify-center text-xs font-bold ${cameraOk ? "bg-green-100 text-green-700" : "bg-red-100 text-red-700"}`}>
+            {cameraOk ? "✓" : "✗"}
+          </span>
+          <span className="text-slate-700">
+            {requireCamera ? (cameraOk ? "Camera access granted" : "Camera access required") : "Camera not required"}
+          </span>
+        </li>
+        <li className="flex items-center gap-3 text-sm">
+          <span className="h-5 w-5 rounded-full flex items-center justify-center text-xs font-bold bg-green-100 text-green-700">✓</span>
+          <span className="text-slate-700">Browser supported</span>
+        </li>
+      </ul>
+      {cameraError && <p className="mt-3 text-sm text-red-600">{cameraError}</p>}
+      <div className="mt-4 flex gap-2">
+        {!cameraOk && requireCamera && (
+          <button type="button" onClick={checkCamera} disabled={checking} className={buttonSecondary}>
+            {checking ? "Checking…" : "Retry camera"}
+          </button>
+        )}
+        <button type="button" onClick={onReady} disabled={!ready} className={buttonPrimary}>
+          Continue
+        </button>
+      </div>
+    </Card>
+  );
+}
+
 export default function AssessmentPage() {
   const { applicationId = "" } = useParams();
   const overview = useApiData(() => getAssessmentOverview(applicationId), [applicationId], "Couldn't load this assessment.");
   useDocumentTitle(overview.data ? `Assessment: ${overview.data.jobTitle}` : "Assessment");
 
   const [consented, setConsented] = useState(false);
+  const [systemChecked, setSystemChecked] = useState(false);
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState("");
   const [running, setRunning] = useState<AttemptView | null>(null);
   const [finishedView, setFinishedView] = useState<AttemptView | null>(null);
+  const autoSubmitRef = useRef<(() => void) | null>(null);
 
   async function handleStart() {
     setStarting(true);
@@ -278,6 +339,10 @@ export default function AssessmentPage() {
       setStarting(false);
     }
   }
+
+  const handleAutoSubmit = useCallback(() => {
+    if (autoSubmitRef.current) autoSubmitRef.current();
+  }, []);
 
   const back = <BackLink to="/candidate/applications">My applications</BackLink>;
 
@@ -307,10 +372,23 @@ export default function AssessmentPage() {
 
   if (running) {
     return (
-      <>
+      <ExamShell
+        attemptId={running.id}
+        requireCamera={test?.requireCamera ?? true}
+        tabSwitchLimit={test?.tabSwitchLimit ?? 3}
+        allowFullscreenExit={test?.allowFullscreenExit ?? false}
+        onAutoSubmit={handleAutoSubmit}
+      >
         {header}
-        <Runner key={running.id} attempt={running} onFinished={setFinishedView} />
-      </>
+        <Runner
+          key={running.id}
+          attempt={running}
+          onFinished={(view) => {
+            if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+            setFinishedView(view);
+          }}
+        />
+      </ExamShell>
     );
   }
 
@@ -324,6 +402,16 @@ export default function AssessmentPage() {
   }
 
   const inProgress = attempt?.status === "IN_PROGRESS";
+
+  if (consented && !systemChecked && !inProgress) {
+    return (
+      <div className="max-w-2xl">
+        {header}
+        <SystemCheck requireCamera={test.requireCamera} onReady={() => setSystemChecked(true)} />
+      </div>
+    );
+  }
+
   return (
     <div className="max-w-2xl">
       {header}
@@ -339,9 +427,23 @@ export default function AssessmentPage() {
             you go, and anything unanswered when time runs out is marked wrong.
           </li>
           <li>You can go back to earlier questions and flag any you want to revisit. There's one attempt only.</li>
+          {test.requireCamera && (
+            <li>
+              Your camera will be on throughout the assessment. You'll see a preview in the corner.
+              The camera feed stays on your device and is not recorded.
+            </li>
+          )}
           <li>
-            To keep it fair, switching tabs and copying text are recorded and shown to the recruiter as signals to
-            review, not as automatic decisions.
+            The assessment runs in fullscreen mode. Copying, pasting, right-clicking, and keyboard shortcuts are disabled.
+          </li>
+          <li>
+            Switching tabs or leaving the window is recorded.
+            {test.tabSwitchLimit > 0 && (
+              <> After {test.tabSwitchLimit} tab switches, your assessment will be auto-submitted.</>
+            )}
+          </li>
+          <li>
+            All activity is shown to the recruiter as signals to review, not as automatic decisions.
           </li>
         </ul>
         {inProgress ? (
@@ -354,7 +456,10 @@ export default function AssessmentPage() {
               onChange={(event) => setConsented(event.target.checked)}
               className="mt-0.5 h-4 w-4 rounded border-slate-300"
             />
-            <span>I understand how the assessment works and agree to this activity being recorded.</span>
+            <span>
+              I understand how the assessment works and agree to this activity being recorded
+              {test.requireCamera ? ", including my camera being active during the test" : ""}.
+            </span>
           </label>
         )}
         <div className="mt-3">
@@ -362,11 +467,11 @@ export default function AssessmentPage() {
         </div>
         <button
           type="button"
-          onClick={handleStart}
+          onClick={inProgress ? handleStart : systemChecked ? handleStart : () => setConsented(true)}
           disabled={starting || (!inProgress && !consented)}
           className={`${buttonPrimary} mt-4`}
         >
-          {starting ? "Starting…" : inProgress ? "Continue assessment" : "Start assessment"}
+          {starting ? "Starting…" : inProgress ? "Continue assessment" : systemChecked ? "Start assessment" : "Next: system check"}
         </button>
       </Card>
     </div>

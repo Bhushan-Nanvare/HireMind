@@ -153,6 +153,9 @@ export async function getAssessmentOverview(userId: string, applicationId: strin
       durationMinutes: test.durationMinutes,
       questionCount: Math.min(test.questionCount, test.questions.length),
       passPercent: test.passPercent,
+      requireCamera: test.requireCamera,
+      tabSwitchLimit: test.tabSwitchLimit,
+      allowFullscreenExit: test.allowFullscreenExit,
     },
     attempt: attempt && toView(attempt, false),
   };
@@ -232,9 +235,20 @@ export async function submitAttempt(userId: string, attemptId: string) {
   return toView(await loadOwnedAttempt(userId, attemptId), false);
 }
 
-export async function logAttemptEvent(userId: string, attemptId: string, eventType: $Enums.McqEventType) {
+export async function logAttemptEvent(
+  userId: string,
+  attemptId: string,
+  eventType: $Enums.McqEventType,
+  metadata?: Record<string, unknown>,
+) {
   const attempt = await loadOwnedAttempt(userId, attemptId);
   if (attempt.submittedAt) return;
   if ((await prisma.mcqEvent.count({ where: { attemptId } })) >= MAX_EVENTS_PER_ATTEMPT) return;
-  await prisma.mcqEvent.create({ data: { attemptId, eventType } });
+  await prisma.mcqEvent.create({
+    data: {
+      attemptId,
+      eventType,
+      ...(metadata ? { metadata: metadata as Prisma.InputJsonValue } : {}),
+    },
+  });
 }

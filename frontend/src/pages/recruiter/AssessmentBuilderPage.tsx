@@ -28,6 +28,9 @@ const DEFAULTS: TestSettings = {
   passPercent: 60,
   showResult: true,
   published: false,
+  requireCamera: true,
+  tabSwitchLimit: 3,
+  allowFullscreenExit: false,
 };
 
 const CSV_EXAMPLE = `question,A,B,C,D,correct,topic
@@ -43,6 +46,9 @@ function SettingsForm({ jobId, data, onSaved }: { jobId: string; data: BuilderDa
     passPercent: String(current.passPercent),
     showResult: current.showResult,
     published: current.published,
+    requireCamera: current.requireCamera,
+    tabSwitchLimit: String(current.tabSwitchLimit),
+    allowFullscreenExit: current.allowFullscreenExit,
   });
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -61,6 +67,9 @@ function SettingsForm({ jobId, data, onSaved }: { jobId: string; data: BuilderDa
         passPercent: Number(values.passPercent),
         showResult: values.showResult,
         published: values.published,
+        requireCamera: values.requireCamera,
+        tabSwitchLimit: Number(values.tabSwitchLimit),
+        allowFullscreenExit: values.allowFullscreenExit,
       });
       toast.success("Assessment saved");
       onSaved();
@@ -71,7 +80,7 @@ function SettingsForm({ jobId, data, onSaved }: { jobId: string; data: BuilderDa
     }
   }
 
-  const number = (id: string, label: string, key: "durationMinutes" | "questionCount" | "passPercent", max: number) => (
+  const number = (id: string, label: string, key: "durationMinutes" | "questionCount" | "passPercent" | "tabSwitchLimit", max: number) => (
     <div>
       <label htmlFor={id} className={labelClass}>
         {label}
@@ -132,6 +141,31 @@ function SettingsForm({ jobId, data, onSaved }: { jobId: string; data: BuilderDa
             different random set, in a different order.
           </span>
         </label>
+
+        <div className="border-t border-slate-200 pt-4">
+          <p className="mb-3 text-sm font-medium text-slate-900">Proctoring settings</p>
+          <div className="space-y-3">
+            <label className="flex items-start gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={values.requireCamera}
+                onChange={(event) => set("requireCamera", event.target.checked)}
+                className="mt-0.5 h-4 w-4"
+              />
+              <span>Require camera — candidates must grant camera access before starting. The feed stays local (not recorded).</span>
+            </label>
+            <label className="flex items-start gap-2 text-sm text-slate-700">
+              <input
+                type="checkbox"
+                checked={values.allowFullscreenExit}
+                onChange={(event) => set("allowFullscreenExit", event.target.checked)}
+                className="mt-0.5 h-4 w-4"
+              />
+              <span>Allow leaving fullscreen without a warning. When unchecked, the browser requests fullscreen on start and logs exits.</span>
+            </label>
+            {number("test-tab-limit", "Tab switches before auto-submit (0 = unlimited)", "tabSwitchLimit", 50)}
+          </div>
+        </div>
         <ErrorMessage message={error} />
         <button type="submit" disabled={saving} className={buttonPrimary}>
           {saving ? "Saving…" : data.test ? "Save settings" : "Create assessment"}

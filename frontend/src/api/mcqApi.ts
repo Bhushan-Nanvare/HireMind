@@ -7,6 +7,9 @@ export interface TestSettings {
   passPercent: number;
   showResult: boolean;
   published: boolean;
+  requireCamera: boolean;
+  tabSwitchLimit: number;
+  allowFullscreenExit: boolean;
 }
 
 export interface QuestionInput {
@@ -77,7 +80,15 @@ export interface AttemptView {
 export interface AssessmentOverview {
   jobTitle: string;
   companyName: string;
-  test: { title: string; durationMinutes: number; questionCount: number; passPercent: number } | null;
+  test: {
+    title: string;
+    durationMinutes: number;
+    questionCount: number;
+    passPercent: number;
+    requireCamera: boolean;
+    tabSwitchLimit: number;
+    allowFullscreenExit: boolean;
+  } | null;
   attempt: AttemptView | null;
 }
 
@@ -125,6 +136,11 @@ export async function submitAssessment(attemptId: string): Promise<AttemptView> 
   return (await api.post(`/mcq/attempts/${attemptId}/submit`)).data.data;
 }
 
-export function logAssessmentEvent(attemptId: string, eventType: "TAB_SWITCH" | "COPY_PASTE") {
-  api.post(`/mcq/attempts/${attemptId}/events`, { eventType }).catch(() => {});
+export type McqEventType =
+  | "TAB_SWITCH" | "COPY_PASTE" | "FULLSCREEN_EXIT" | "WINDOW_BLUR"
+  | "NAVIGATION_AWAY" | "CAMERA_DENIED" | "CAMERA_LOST" | "COPY_BLOCKED"
+  | "PASTE_BLOCKED" | "RIGHT_CLICK" | "MULTIPLE_FACES";
+
+export function logAssessmentEvent(attemptId: string, eventType: McqEventType, metadata?: Record<string, unknown>) {
+  api.post(`/mcq/attempts/${attemptId}/events`, { eventType, metadata }).catch(() => {});
 }

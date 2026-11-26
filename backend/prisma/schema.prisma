@@ -252,6 +252,15 @@ enum McqEventType {
   TAB_SWITCH
   COPY_PASTE
   ANSWERED_TOO_FAST
+  FULLSCREEN_EXIT
+  WINDOW_BLUR
+  NAVIGATION_AWAY
+  CAMERA_DENIED
+  CAMERA_LOST
+  COPY_BLOCKED
+  PASTE_BLOCKED
+  RIGHT_CLICK
+  MULTIPLE_FACES
 }
 
 model McqTest {
@@ -265,6 +274,9 @@ model McqTest {
   passPercent     Int
   showResult      Boolean       @default(true)
   published       Boolean       @default(false)
+  requireCamera   Boolean       @default(true)
+  tabSwitchLimit  Int           @default(3)
+  allowFullscreenExit Boolean   @default(false)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @default(now()) @updatedAt
   questions       McqQuestion[]
