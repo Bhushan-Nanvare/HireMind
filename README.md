@@ -459,14 +459,4 @@ erDiagram
 
 ---
 
-## 📄 License
 
-This project is licensed under the **ISC License**.
-
----
-
-<div align="center">
-
-**Built with ❤️ by [Bhushan Nanvare](https://github.com/Bhushan-Nanvare)**
-
-</div>
