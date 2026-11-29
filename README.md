@@ -459,8 +459,12 @@ erDiagram
 
 ---
 
+<<<<<<< HEAD
 <div align="center">
 
 **Built with ❤️ by [Bhushan Nanvare](https://github.com/Bhushan-Nanvare)**
 
 </div>
+=======
+
+>>>>>>> 13393a44a0412d272b51de95e51e9b7eca9878f1
