@@ -2,7 +2,6 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "react-router-dom";
 import {
   getAssessmentOverview,
-  logAssessmentEvent,
   saveAnswer,
   startAssessment,
   submitAssessment,

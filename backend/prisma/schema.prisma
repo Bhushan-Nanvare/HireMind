@@ -253,6 +253,7 @@ enum McqEventType {
   COPY_PASTE
   ANSWERED_TOO_FAST
   FULLSCREEN_EXIT
+  FULLSCREEN_FAILED
   WINDOW_BLUR
   NAVIGATION_AWAY
   CAMERA_DENIED
@@ -261,6 +262,16 @@ enum McqEventType {
   PASTE_BLOCKED
   RIGHT_CLICK
   MULTIPLE_FACES
+  FACE_NOT_DETECTED
+  SOUND_DETECTED
+  RESUMED_AFTER_EXIT
+}
+
+enum ReviewStatus {
+  PENDING
+  LEGITIMATE
+  VIOLATION
+  UNCLEAR
 }
 
 model McqTest {
@@ -337,12 +348,19 @@ model McqAttemptQuestion {
 }
 
 model McqEvent {
-  id        String       @id @default(uuid())
-  attemptId String
-  attempt   McqAttempt   @relation(fields: [attemptId], references: [id], onDelete: Cascade)
-  eventType McqEventType
-  metadata  Json?
-  createdAt DateTime     @default(now())
+  id             String        @id @default(uuid())
+  attemptId      String
+  attempt        McqAttempt    @relation(fields: [attemptId], references: [id], onDelete: Cascade)
+  eventType      McqEventType
+  metadata       Json?
+  createdAt      DateTime      @default(now())
+  screenshotUrl  String?
+  cameraFrameUrl String?
+  reviewStatus   ReviewStatus  @default(PENDING)
+  reviewedBy     String?
+  reviewedAt     DateTime?
+  reviewNotes    String?
 
   @@index([attemptId])
+  @@index([reviewStatus])
 }

@@ -14,6 +14,9 @@ import {
   startHandler,
   submitHandler,
   updateQuestionHandler,
+  getEventsWithCapturesHandler,
+  reviewEventHandler,
+  getPendingReviewsHandler,
 } from "./mcq.controller";
 
 const router = Router();
@@ -27,6 +30,9 @@ router.post("/jobs/:jobId/questions/import", ...recruiter, importQuestionsHandle
 router.put("/questions/:questionId", ...recruiter, updateQuestionHandler);
 router.delete("/questions/:questionId", ...recruiter, deleteQuestionHandler);
 router.get("/applications/:applicationId/result", ...recruiter, recruiterResultHandler);
+router.get("/attempts/:attemptId/events/captures", ...recruiter, getEventsWithCapturesHandler);
+router.post("/events/:eventId/review", ...recruiter, reviewEventHandler);
+router.get("/reviews/pending", ...recruiter, getPendingReviewsHandler);
 
 router.get("/applications/:applicationId", ...candidate, overviewHandler);
 router.post("/applications/:applicationId/start", ...candidate, startHandler);

@@ -47,7 +47,8 @@ export function createApp() {
 
   app.use(helmet());
   app.use(cors({ origin: origins }));
-  app.use(express.json({ limit: "100kb" }));
+  app.use(express.json({ limit: "10mb" }));
+  app.use("/uploads", express.static("uploads"));
 
   // Before the rate limiter and the request log, so frequent health checks are neither throttled nor noisy
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));

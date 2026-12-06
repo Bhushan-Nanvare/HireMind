@@ -1,0 +1,2 @@
+-- AlterEnum
+ALTER TYPE "McqEventType" ADD VALUE 'FULLSCREEN_FAILED';

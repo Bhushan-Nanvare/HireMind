@@ -166,9 +166,20 @@ export async function startAttempt(userId: string, applicationId: string) {
   const test = application.jobPosting.mcqTest;
   if (!test?.published) throw notFound("This job has no assessment to take");
 
+  const GRACE_PERIOD_MS = 2 * 60 * 1000;
+
   const resume = async (attemptId: string) => {
     const existing = await loadOwnedAttempt(userId, attemptId);
     if (existing.submittedAt) throw conflict("You've already taken this assessment");
+    
+    const timeSinceStart = Date.now() - existing.startedAt.getTime();
+    
+    if (timeSinceStart > GRACE_PERIOD_MS) {
+      await finalizeAttempt(attemptId);
+      throw conflict("Assessment session expired. Your answers have been auto-submitted.");
+    }
+    
+    await logAttemptEvent(userId, attemptId, "RESUMED_AFTER_EXIT");
     return toView(existing, true);
   };
 
@@ -240,15 +251,32 @@ export async function logAttemptEvent(
   attemptId: string,
   eventType: $Enums.McqEventType,
   metadata?: Record<string, unknown>,
+  evidence?: { cameraFrame?: string; screenshot?: string }
 ) {
   const attempt = await loadOwnedAttempt(userId, attemptId);
   if (attempt.submittedAt) return;
   if ((await prisma.mcqEvent.count({ where: { attemptId } })) >= MAX_EVENTS_PER_ATTEMPT) return;
+  
+  let cameraFrameUrl: string | undefined;
+  let screenshotUrl: string | undefined;
+  
+  if (evidence?.cameraFrame) {
+    const { saveCapture } = await import("../../shared/storage.js");
+    cameraFrameUrl = await saveCapture(evidence.cameraFrame, attemptId, "camera");
+  }
+  
+  if (evidence?.screenshot) {
+    const { saveCapture } = await import("../../shared/storage.js");
+    screenshotUrl = await saveCapture(evidence.screenshot, attemptId, "screen");
+  }
+  
   await prisma.mcqEvent.create({
     data: {
       attemptId,
       eventType,
       ...(metadata ? { metadata: metadata as Prisma.InputJsonValue } : {}),
+      ...(cameraFrameUrl ? { cameraFrameUrl } : {}),
+      ...(screenshotUrl ? { screenshotUrl } : {}),
     },
   });
 }

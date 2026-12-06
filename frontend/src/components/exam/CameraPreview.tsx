@@ -3,16 +3,24 @@ import { useEffect, useRef, useState } from "react";
 interface CameraPreviewProps {
   onDenied: () => void;
   onLost: () => void;
+  onActive: () => void;
   onMultipleFaces: () => void;
+  onNoFace: () => void;
+  onFaceRestored: () => void;
+  videoRef?: React.RefObject<HTMLVideoElement | null>;
 }
 
-export default function CameraPreview({ onDenied, onLost, onMultipleFaces }: CameraPreviewProps) {
+export default function CameraPreview({ onDenied, onLost, onActive, onMultipleFaces, onNoFace, onFaceRestored, videoRef: externalVideoRef }: CameraPreviewProps) {
   const videoRef = useRef<HTMLVideoElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const [active, setActive] = useState(false);
   const [error, setError] = useState("");
+  const [faceCount, setFaceCount] = useState(1);
   const lastFaceWarning = useRef(0);
+  const lastNoFaceWarning = useRef(0);
+  const noFaceStartTime = useRef<number | null>(null);
+  const previousFaceCount = useRef(1);
 
   useEffect(() => {
     let cancelled = false;
@@ -28,7 +36,11 @@ export default function CameraPreview({ onDenied, onLost, onMultipleFaces }: Cam
         if (videoRef.current) {
           videoRef.current.srcObject = stream;
         }
+        if (externalVideoRef?.current) {
+          externalVideoRef.current.srcObject = stream;
+        }
         setActive(true);
+        onActive();
 
         const track = stream.getVideoTracks()[0];
         if (track) {
@@ -55,7 +67,7 @@ export default function CameraPreview({ onDenied, onLost, onMultipleFaces }: Cam
         streamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
-  }, [onDenied, onLost]);
+  }, [onDenied, onLost, onActive]);
 
   useEffect(() => {
     if (!active || !videoRef.current || !canvasRef.current) return;
@@ -67,40 +79,66 @@ export default function CameraPreview({ onDenied, onLost, onMultipleFaces }: Cam
 
     let animId: number;
     let running = true;
+    const NO_FACE_THRESHOLD = 3000;
+    const CHECK_INTERVAL = 1000;
 
     async function detectFaces() {
-      if (!running || !video.videoWidth) {
+      if (!running || !video.videoWidth || !ctx) {
         if (running) animId = requestAnimationFrame(detectFaces);
         return;
       }
 
+      let detectedFaces = 0;
+
       if (typeof (window as any).FaceDetector !== "undefined") {
         try {
-          const detector = new (window as any).FaceDetector();
+          const detector = new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 10 });
           const faces = await detector.detect(video);
-          if (faces.length > 1 && Date.now() - lastFaceWarning.current > 10000) {
-            lastFaceWarning.current = Date.now();
-            onMultipleFaces();
-          }
+          detectedFaces = faces.length;
         } catch {
-          // FaceDetector not available or failed
+          canvas.width = 160;
+          canvas.height = 120;
+          ctx!.drawImage(video, 0, 0, 160, 120);
+          const imageData = ctx!.getImageData(0, 0, 160, 120);
+          detectedFaces = countSkinRegions(imageData);
         }
       } else {
         canvas.width = 160;
         canvas.height = 120;
-        ctx.drawImage(video, 0, 0, 160, 120);
-        const imageData = ctx.getImageData(0, 0, 160, 120);
-        const skinCount = countSkinRegions(imageData);
-        if (skinCount > 1 && Date.now() - lastFaceWarning.current > 10000) {
-          lastFaceWarning.current = Date.now();
-          onMultipleFaces();
-        }
+        ctx!.drawImage(video, 0, 0, 160, 120);
+        const imageData = ctx!.getImageData(0, 0, 160, 120);
+        detectedFaces = countSkinRegions(imageData);
       }
+
+      setFaceCount(detectedFaces);
+
+      if (detectedFaces === 0) {
+        if (noFaceStartTime.current === null) {
+          noFaceStartTime.current = Date.now();
+        } else if (Date.now() - noFaceStartTime.current > NO_FACE_THRESHOLD) {
+          if (Date.now() - lastNoFaceWarning.current > 5000) {
+            lastNoFaceWarning.current = Date.now();
+            onNoFace();
+          }
+        }
+      } else {
+        if (noFaceStartTime.current !== null && previousFaceCount.current === 0) {
+          onFaceRestored();
+        }
+        noFaceStartTime.current = null;
+      }
+
+      if (detectedFaces > 1 && Date.now() - lastFaceWarning.current > 10000) {
+        lastFaceWarning.current = Date.now();
+        onMultipleFaces();
+      }
+
+      previousFaceCount.current = detectedFaces;
 
       if (running) {
         setTimeout(() => {
           if (running) animId = requestAnimationFrame(detectFaces);
-        }, 3000);
+        }, CHECK_INTERVAL);
       }
     }
 
@@ -110,7 +148,7 @@ export default function CameraPreview({ onDenied, onLost, onMultipleFaces }: Cam
       running = false;
       cancelAnimationFrame(animId);
     };
-  }, [active, onMultipleFaces]);
+  }, [active, onMultipleFaces, onNoFace, onFaceRestored]);
 
   return (
     <div className="fixed bottom-4 right-4 z-50">
@@ -131,8 +169,10 @@ export default function CameraPreview({ onDenied, onLost, onMultipleFaces }: Cam
         )}
       </div>
       <div className="mt-1 flex items-center gap-1.5">
-        <span className={`h-2 w-2 rounded-full ${active ? "bg-green-500" : "bg-red-500"}`} />
-        <span className="text-xs text-slate-500">{active ? "Camera on" : "Camera off"}</span>
+        <span className={`h-2 w-2 rounded-full ${active && faceCount === 1 ? "bg-green-500" : active && faceCount === 0 ? "bg-red-500" : active && faceCount > 1 ? "bg-amber-500" : "bg-red-500"}`} />
+        <span className="text-xs text-slate-500">
+          {active ? (faceCount === 0 ? "No face" : faceCount === 1 ? "Camera on" : `${faceCount} faces`) : "Camera off"}
+        </span>
       </div>
     </div>
   );

@@ -4,6 +4,7 @@ import { AuthRequest } from "../../shared/authMiddleware";
 import { getParam } from "../../shared/http";
 import * as attempts from "./attempt.service";
 import * as authoring from "./authoring.service";
+import * as review from "./review.service";
 
 const settingsSchema = z.object({
   title: z.string().trim().min(1, "Give the assessment a title").max(120),
@@ -99,7 +100,24 @@ export async function submitHandler(req: AuthRequest, res: Response) {
 }
 
 export async function eventHandler(req: AuthRequest, res: Response) {
-  const { eventType, metadata } = eventSchema.parse(req.body);
-  await attempts.logAttemptEvent(userId(req), getParam(req, "attemptId"), eventType, metadata);
+  const { eventType, metadata, cameraFrame, screenshot } = req.body;
+  await attempts.logAttemptEvent(userId(req), getParam(req, "attemptId"), eventType, metadata, { cameraFrame, screenshot });
   res.status(201).json({ success: true });
+}
+
+export async function getEventsWithCapturesHandler(req: AuthRequest, res: Response) {
+  const events = await review.getEventsWithCaptures(userId(req), getParam(req, "attemptId"));
+  res.json({ success: true, data: events });
+}
+
+export async function reviewEventHandler(req: AuthRequest, res: Response) {
+  const { status, notes } = req.body;
+  const event = await review.reviewEvent(userId(req), getParam(req, "eventId"), status, notes);
+  res.json({ success: true, data: event });
+}
+
+export async function getPendingReviewsHandler(req: AuthRequest, res: Response) {
+  const attemptId = req.query.attemptId as string | undefined;
+  const events = await review.getPendingReviews(userId(req), attemptId);
+  res.json({ success: true, data: events });
 }

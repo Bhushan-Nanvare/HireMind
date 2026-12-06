@@ -137,10 +137,46 @@ export async function submitAssessment(attemptId: string): Promise<AttemptView> 
 }
 
 export type McqEventType =
-  | "TAB_SWITCH" | "COPY_PASTE" | "FULLSCREEN_EXIT" | "WINDOW_BLUR"
+  | "TAB_SWITCH" | "COPY_PASTE" | "FULLSCREEN_EXIT" | "FULLSCREEN_FAILED" | "WINDOW_BLUR"
   | "NAVIGATION_AWAY" | "CAMERA_DENIED" | "CAMERA_LOST" | "COPY_BLOCKED"
-  | "PASTE_BLOCKED" | "RIGHT_CLICK" | "MULTIPLE_FACES";
+  | "PASTE_BLOCKED" | "RIGHT_CLICK" | "MULTIPLE_FACES" | "FACE_NOT_DETECTED"
+  | "SOUND_DETECTED" | "RESUMED_AFTER_EXIT";
 
-export function logAssessmentEvent(attemptId: string, eventType: McqEventType, metadata?: Record<string, unknown>) {
-  api.post(`/mcq/attempts/${attemptId}/events`, { eventType, metadata }).catch(() => {});
+export type ReviewStatus = "PENDING" | "LEGITIMATE" | "VIOLATION" | "UNCLEAR";
+
+export interface McqEventWithCapture {
+  id: string;
+  eventType: McqEventType;
+  metadata?: Record<string, unknown>;
+  createdAt: string;
+  screenshotUrl?: string;
+  cameraFrameUrl?: string;
+  reviewStatus: ReviewStatus;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  reviewNotes?: string;
+}
+
+export function logAssessmentEvent(
+  attemptId: string, 
+  eventType: McqEventType, 
+  metadata?: Record<string, unknown>,
+  evidence?: { screenshot?: string; cameraFrame?: string }
+) {
+  api.post(`/mcq/attempts/${attemptId}/events`, { eventType, metadata, ...evidence }).catch(() => {});
+}
+
+export async function getEventsWithCaptures(attemptId: string): Promise<McqEventWithCapture[]> {
+  const res = await api.get(`/mcq/attempts/${attemptId}/events/captures`);
+  return res.data.data;
+}
+
+export async function reviewEvent(eventId: string, status: ReviewStatus, notes?: string): Promise<void> {
+  await api.post(`/mcq/events/${eventId}/review`, { status, notes });
+}
+
+export async function getPendingReviews(attemptId?: string): Promise<McqEventWithCapture[]> {
+  const params = attemptId ? { attemptId } : {};
+  const res = await api.get("/mcq/reviews/pending", { params });
+  return res.data.data;
 }

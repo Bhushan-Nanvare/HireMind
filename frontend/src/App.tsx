@@ -19,6 +19,7 @@ import ApplicantDetailPage from "./pages/recruiter/ApplicantDetailPage";
 import AssessmentBuilderPage from "./pages/recruiter/AssessmentBuilderPage";
 import ApplicantsPage from "./pages/recruiter/ApplicantsPage";
 import RecruiterDashboard from "./pages/recruiter/DashboardPage";
+import EventReviewPage from "./pages/recruiter/EventReviewPage";
 
 export default function App() {
   return (
@@ -50,6 +51,7 @@ export default function App() {
             <Route path="/recruiter/jobs/:jobId/applicants" element={<ApplicantsPage />} />
             <Route path="/recruiter/applications/:applicationId" element={<ApplicantDetailPage />} />
             <Route path="/recruiter/jobs/:jobId/assessment" element={<AssessmentBuilderPage />} />
+            <Route path="/recruiter/attempts/:attemptId/review" element={<EventReviewPage />} />
           </Route>
         </Route>
 

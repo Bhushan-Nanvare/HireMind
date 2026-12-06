@@ -94,30 +94,102 @@ async function main() {
 
   const jobEmbedding = (job: { title: string; description: string }) => fakeEmbedding([job.title, job.description].join(" "));
 
-  const BACKEND_JOB = {
-    title: "Senior Backend Engineer (Node.js)",
-    description:
-      "Build and run our order and payment services. You'll work with Node.js, TypeScript and PostgreSQL, deploy with Docker and Kubernetes, and own reliability for the services you ship. We're looking for 4+ years of backend experience, comfort with SQL performance work, and clear written communication.",
-  };
-  const PLATFORM_JOB = {
-    title: "Platform Engineer",
-    description:
-      "Own the cloud platform our product teams deploy to: Terraform, AWS, Kubernetes, and observability with Grafana and Prometheus. Go or Node.js experience both welcome.",
-  };
-  const FRONTEND_JOB = {
-    title: "Frontend Engineer (React)",
-    description: "Closed for now: we filled this role. Kept here to show how closed postings look.",
-  };
+  const JOBS = [
+    {
+      title: "Senior Backend Engineer (Node.js)",
+      description:
+        "Build and run our order and payment services. You'll work with Node.js, TypeScript and PostgreSQL, deploy with Docker and Kubernetes, and own reliability for the services you ship. We're looking for 4+ years of backend experience, comfort with SQL performance work, and clear written communication.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Platform Engineer",
+      description:
+        "Own the cloud platform our product teams deploy to: Terraform, AWS, Kubernetes, and observability with Grafana and Prometheus. Go or Node.js experience both welcome.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Frontend Engineer (React)",
+      description: "Closed for now: we filled this role. Kept here to show how closed postings look.",
+      status: "CLOSED" as const,
+    },
+    {
+      title: "Full Stack Developer (MERN)",
+      description:
+        "Join our product team to build end-to-end features. You'll work with React, Node.js, Express, and MongoDB. We need someone who can design APIs, build responsive UIs, and optimize database queries. 3+ years of full-stack experience required.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "DevOps Engineer",
+      description:
+        "Automate our infrastructure and deployment pipelines. Experience with CI/CD tools (Jenkins, GitLab CI, GitHub Actions), containerization (Docker, Kubernetes), and cloud platforms (AWS/Azure/GCP) required. Terraform and Ansible experience is a plus.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Data Engineer",
+      description:
+        "Build and maintain our data pipeline infrastructure. Work with Apache Spark, Airflow, Kafka, and Snowflake. Design ETL processes and optimize data storage. 4+ years of experience with big data technologies required.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Machine Learning Engineer",
+      description:
+        "Deploy ML models to production. Experience with PyTorch/TensorFlow, Python, Docker, and cloud ML services (AWS SageMaker, GCP Vertex AI). Build scalable inference pipelines and monitor model performance. 3+ years of ML engineering experience.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Mobile Developer (React Native)",
+      description:
+        "Build cross-platform mobile apps with React Native. Experience with iOS and Android native modules, app store deployments, and mobile UI/UX best practices. TypeScript and Redux knowledge required. 3+ years mobile development experience.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "QA Automation Engineer",
+      description:
+        "Design and implement automated testing frameworks. Experience with Selenium, Cypress, Jest, and API testing tools. Write integration and E2E tests. Work closely with developers to ensure code quality. 2+ years of QA automation experience.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "UI/UX Designer",
+      description:
+        "Design user-centered interfaces for web and mobile apps. Proficiency in Figma, Adobe XD, and prototyping tools. Conduct user research, create wireframes, and collaborate with developers. 3+ years of UI/UX design experience with a strong portfolio.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Product Manager",
+      description:
+        "Define product roadmap and prioritize features. Work with engineering, design, and stakeholders to deliver user value. Experience with agile methodologies, analytics tools, and user research. 4+ years of product management experience in tech.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Security Engineer",
+      description:
+        "Secure our infrastructure and applications. Conduct security audits, penetration testing, and vulnerability assessments. Experience with OWASP, encryption, authentication systems, and cloud security best practices. 3+ years of security engineering experience.",
+      status: "OPEN" as const,
+    },
+    {
+      title: "Blockchain Developer",
+      description:
+        "Build decentralized applications on Ethereum/Solana. Experience with Solidity, Web3.js, smart contract development, and security auditing. Understanding of DeFi protocols and NFT standards. 2+ years of blockchain development experience.",
+      status: "OPEN" as const,
+    },
+  ];
 
-  const backendJob = await prisma.jobPosting.create({
-    data: { recruiterId: recruiter.id, ...BACKEND_JOB, embedding: jobEmbedding(BACKEND_JOB) },
-  });
-  const platformJob = await prisma.jobPosting.create({
-    data: { recruiterId: recruiter.id, ...PLATFORM_JOB, embedding: jobEmbedding(PLATFORM_JOB) },
-  });
-  await prisma.jobPosting.create({
-    data: { recruiterId: recruiter.id, ...FRONTEND_JOB, status: "CLOSED", embedding: jobEmbedding(FRONTEND_JOB) },
-  });
+  const createdJobs = [];
+  for (const job of JOBS) {
+    const created = await prisma.jobPosting.create({
+      data: { 
+        recruiterId: recruiter.id, 
+        title: job.title,
+        description: job.description,
+        status: job.status,
+        embedding: jobEmbedding({ title: job.title, description: job.description }),
+      },
+    });
+    createdJobs.push(created);
+  }
+
+  const backendJob = createdJobs[0];
+  const platformJob = createdJobs[1];
 
   const resume = await prisma.resume.create({
     data: {
@@ -260,13 +332,256 @@ async function main() {
   // Platform job: nothing taken yet, so the candidate can sit it live
   await publishAssessment(platformJob.id);
 
-  console.log(`Seeded demo data.
+  // Create MCQ assessments for multiple jobs so candidates can test them
+  console.log("Creating MCQ assessments with questions...");
+  
+  // Full Stack Developer job assessment
+  const fullStackJob = createdJobs[3]; // Full Stack Developer (MERN)
+  await createMCQAssessment(fullStackJob.id, "Full Stack Development Test", [
+    {
+      text: "Which HTTP method is idempotent and safe?",
+      options: ["GET", "POST", "PUT", "DELETE"],
+      correct: [0],
+      topic: "HTTP"
+    },
+    {
+      text: "In React, which hooks can be used for side effects?",
+      options: ["useState", "useEffect", "useContext", "useMemo"],
+      correct: [1],
+      topic: "React"
+    },
+    {
+      text: "What does CORS stand for?",
+      options: ["Cross-Origin Resource Sharing", "Client-Origin Resource System", "Cross-Object Resource Sharing", "Common Origin Resource Security"],
+      correct: [0],
+      topic: "Web Security"
+    },
+    {
+      text: "Which of these are valid MongoDB query operators? (Select all that apply)",
+      options: ["$gt", "$like", "$in", "$exists", "$match"],
+      correct: [0, 2, 3],
+      topic: "MongoDB"
+    },
+    {
+      text: "What is the purpose of Express middleware?",
+      options: ["To handle database connections", "To process requests before reaching route handlers", "To compile JavaScript", "To manage frontend routing"],
+      correct: [1],
+      topic: "Express"
+    },
+    {
+      text: "Which of the following are JavaScript array methods? (Select all that apply)",
+      options: ["map", "filter", "slice", "split"],
+      correct: [0, 1, 2],
+      topic: "JavaScript"
+    },
+    {
+      text: "What does JWT stand for?",
+      options: ["Java Web Token", "JSON Web Token", "JavaScript Web Tool", "Joint Web Token"],
+      correct: [1],
+      topic: "Authentication"
+    },
+    {
+      text: "In Node.js, which module is used for file system operations?",
+      options: ["http", "fs", "path", "os"],
+      correct: [1],
+      topic: "Node.js"
+    },
+    {
+      text: "Which CSS property is used for flexbox?",
+      options: ["display: flex", "flex-box: true", "layout: flex", "position: flex"],
+      correct: [0],
+      topic: "CSS"
+    },
+    {
+      text: "What is the default port for MongoDB?",
+      options: ["3000", "5432", "27017", "8080"],
+      correct: [2],
+      topic: "MongoDB"
+    }
+  ]);
+
+  // DevOps Engineer assessment
+  const devOpsJob = createdJobs[4]; // DevOps Engineer
+  await createMCQAssessment(devOpsJob.id, "DevOps Skills Assessment", [
+    {
+      text: "What is the purpose of Docker?",
+      options: ["Version control", "Containerization", "Database management", "Frontend framework"],
+      correct: [1],
+      topic: "Docker"
+    },
+    {
+      text: "Which of these are CI/CD tools? (Select all that apply)",
+      options: ["Jenkins", "GitHub Actions", "MongoDB", "GitLab CI"],
+      correct: [0, 1, 3],
+      topic: "CI/CD"
+    },
+    {
+      text: "What does Infrastructure as Code (IaC) mean?",
+      options: ["Writing code in infrastructure", "Managing infrastructure through code", "Coding on remote servers", "Building data centers"],
+      correct: [1],
+      topic: "IaC"
+    },
+    {
+      text: "Which AWS service is used for object storage?",
+      options: ["EC2", "S3", "RDS", "Lambda"],
+      correct: [1],
+      topic: "AWS"
+    },
+    {
+      text: "What is Kubernetes used for?",
+      options: ["Container orchestration", "Database management", "Version control", "Code compilation"],
+      correct: [0],
+      topic: "Kubernetes"
+    },
+    {
+      text: "Which command is used to build a Docker image?",
+      options: ["docker run", "docker build", "docker create", "docker make"],
+      correct: [1],
+      topic: "Docker"
+    },
+    {
+      text: "What is the purpose of Terraform?",
+      options: ["Testing framework", "Infrastructure provisioning", "Container runtime", "Monitoring tool"],
+      correct: [1],
+      topic: "Terraform"
+    },
+    {
+      text: "Which of these are monitoring tools? (Select all that apply)",
+      options: ["Prometheus", "Grafana", "Ansible", "Nagios"],
+      correct: [0, 1, 3],
+      topic: "Monitoring"
+    },
+    {
+      text: "What does SSH stand for?",
+      options: ["Secure Shell", "System Shell Handler", "Server Shell Host", "Secure System Host"],
+      correct: [0],
+      topic: "Security"
+    },
+    {
+      text: "Which tool is used for configuration management?",
+      options: ["Git", "Ansible", "Docker", "npm"],
+      correct: [1],
+      topic: "Configuration Management"
+    }
+  ]);
+
+  // Data Engineer assessment
+  const dataJob = createdJobs[5]; // Data Engineer
+  await createMCQAssessment(dataJob.id, "Data Engineering Fundamentals", [
+    {
+      text: "What is Apache Spark primarily used for?",
+      options: ["Web serving", "Big data processing", "Database storage", "Frontend rendering"],
+      correct: [1],
+      topic: "Spark"
+    },
+    {
+      text: "Which of these are data warehouse solutions? (Select all that apply)",
+      options: ["Snowflake", "Redis", "BigQuery", "Redshift"],
+      correct: [0, 2, 3],
+      topic: "Data Warehousing"
+    },
+    {
+      text: "What does ETL stand for?",
+      options: ["Extract, Transform, Load", "Execute, Test, Launch", "Encode, Transfer, Link", "Export, Track, Log"],
+      correct: [0],
+      topic: "ETL"
+    },
+    {
+      text: "What is Apache Kafka used for?",
+      options: ["Data streaming", "Web hosting", "Machine learning", "File storage"],
+      correct: [0],
+      topic: "Kafka"
+    },
+    {
+      text: "Which SQL clause is used to filter groups?",
+      options: ["WHERE", "HAVING", "GROUP BY", "FILTER"],
+      correct: [1],
+      topic: "SQL"
+    },
+    {
+      text: "What is a data lake?",
+      options: ["A database", "A storage repository for raw data", "A visualization tool", "A query language"],
+      correct: [1],
+      topic: "Data Architecture"
+    },
+    {
+      text: "Which of these are columnar databases? (Select all that apply)",
+      options: ["MySQL", "Cassandra", "Parquet", "MongoDB"],
+      correct: [1, 2],
+      topic: "Databases"
+    },
+    {
+      text: "What is Apache Airflow used for?",
+      options: ["Data visualization", "Workflow orchestration", "Machine learning", "Database querying"],
+      correct: [1],
+      topic: "Airflow"
+    },
+    {
+      text: "What is the purpose of data partitioning?",
+      options: ["Security", "Performance optimization", "Backup", "Encryption"],
+      correct: [1],
+      topic: "Data Optimization"
+    },
+    {
+      text: "Which format is optimized for analytical queries?",
+      options: ["JSON", "CSV", "Parquet", "XML"],
+      correct: [2],
+      topic: "Data Formats"
+    }
+  ]);
+
+  async function createMCQAssessment(jobId: string, title: string, questions: Array<{text: string, options: string[], correct: number[], topic?: string}>) {
+    const test = await prisma.mcqTest.create({
+      data: {
+        jobId,
+        title,
+        durationMinutes: 20,
+        questionCount: Math.min(questions.length, 10),
+        passPercent: 60,
+        published: true,
+        showResult: true,
+        requireCamera: true,
+        tabSwitchLimit: 3,
+        allowFullscreenExit: false,
+      },
+    });
+
+    for (const [index, q] of questions.entries()) {
+      await prisma.mcqQuestion.create({
+        data: {
+          testId: test.id,
+          text: q.text,
+          options: q.options,
+          correct: q.correct,
+          topic: q.topic,
+          position: index,
+        },
+      });
+    }
+
+    console.log(`  ✓ Created "${title}" with ${questions.length} questions`);
+  }
+
+  console.log(`
+Seeded demo data successfully!
 
   Recruiter: ${RECRUITER_EMAIL}
   Candidate: ${CANDIDATE_EMAIL}
   Password for both: ${PASSWORD}
 
-Both accounts are already email-verified. The candidate has one finished interview and assessment, and one application with both still to take.`);
+Both accounts are already email-verified.
+
+✅ MCQ Assessments Created:
+  - Full Stack Development Test (10 questions) - Ready to test!
+  - DevOps Skills Assessment (10 questions) - Ready to test!
+  - Data Engineering Fundamentals (10 questions) - Ready to test!
+
+🎯 To test MCQ with camera:
+  1. Login as candidate
+  2. Go to "Jobs" and apply to Full Stack, DevOps, or Data Engineer jobs
+  3. Go to "My Applications"
+  4. Click "Take Assessment" to test camera, proctoring, and MCQ features!
+`);
 }
 
 main()
