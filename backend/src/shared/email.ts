@@ -1,3 +1,4 @@
+﻿import nodemailer from "nodemailer";
 import { logger } from "./logger";
 
 export interface EmailMessage {
@@ -16,26 +17,57 @@ export function appUrl(path: string): string {
 }
 
 /**
- * Sends an email through Resend. Without RESEND_API_KEY the email is printed to the console instead, so links
- * can still be followed during local development; in production it is skipped with a warning.
+ * Sends an email through Gmail SMTP (if configured) or Resend.
+ * Without either configured, the email is printed to console in development.
  */
 export async function sendEmail(message: EmailMessage): Promise<void> {
-  const apiKey = process.env.RESEND_API_KEY;
-  if (!apiKey) {
-    if (process.env.NODE_ENV === "production") {
-      logger.warn("Email not sent: RESEND_API_KEY is not set", { subject: message.subject });
-    } else {
-      // Printed in full so development and tests can follow the verification and reset links
-      console.info(
-        `[email] Not sent (RESEND_API_KEY is not set)\nTo: ${message.to}\nSubject: ${message.subject}\n\n${message.text}\n`
-      );
-    }
-    return;
+  // Priority 1: Gmail SMTP (if configured)
+  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
+    return sendViaGmail(message);
   }
 
+  // Priority 2: Resend API (if configured)
+  if (process.env.RESEND_API_KEY) {
+    return sendViaResend(message);
+  }
+
+  // Fallback: Console logging
+  if (process.env.NODE_ENV === "production") {
+    logger.warn("Email not sent: Neither Gmail nor Resend configured", { subject: message.subject });
+  } else {
+    console.info(
+      `[email] Not sent (no email service configured)\nTo: ${message.to}\nSubject: ${message.subject}\n\n${message.text}\n`
+    );
+  }
+}
+
+/** Send email via Gmail SMTP */
+async function sendViaGmail(message: EmailMessage): Promise<void> {
+  const transporter = nodemailer.createTransport({
+    service: "gmail",
+    auth: {
+      user: process.env.GMAIL_USER,
+      pass: process.env.GMAIL_APP_PASSWORD,
+    },
+  });
+
+  await transporter.sendMail({
+    from: process.env.EMAIL_FROM ?? `HireMind <${process.env.GMAIL_USER}>`,
+    to: message.to,
+    subject: message.subject,
+    text: message.text,
+    html: message.html,
+  });
+}
+
+/** Send email via Resend API */
+async function sendViaResend(message: EmailMessage): Promise<void> {
   const response = await fetch(RESEND_ENDPOINT, {
     method: "POST",
-    headers: { Authorization: `Bearer ${apiKey}`, "Content-Type": "application/json" },
+    headers: { 
+      Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 
+      "Content-Type": "application/json" 
+    },
     body: JSON.stringify({
       from: process.env.EMAIL_FROM ?? "HireMind <onboarding@resend.dev>",
       to: [message.to],
@@ -45,6 +77,7 @@ export async function sendEmail(message: EmailMessage): Promise<void> {
     }),
     signal: AbortSignal.timeout(10_000),
   });
+
   if (!response.ok) {
     throw new Error(`Resend rejected the email (${response.status}): ${(await response.text()).slice(0, 300)}`);
   }
