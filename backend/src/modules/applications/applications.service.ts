@@ -1,4 +1,4 @@
-import { prisma, isUniqueViolation } from "../../shared/prisma";
+﻿import { prisma, isUniqueViolation } from "../../shared/prisma";
 import { generateEmbedding, cosineSimilarity, generateSkillGaps } from "../../shared/embeddings";
 import { sendEmailInBackground } from "../../shared/email";
 import { applicationStatusEmail } from "../../shared/emailTemplates";
@@ -6,6 +6,7 @@ import { badRequest, conflict, notFound } from "../../shared/errors";
 import { jobEmbeddingText } from "../jobs/jobs.service";
 import { finalizeExpiredForJob } from "../mcq/attempt.service";
 import { summarizeAssessment } from "../mcq/summary";
+import { logger } from "../../shared/logger";
 
 type ApplicationStatus = "APPLIED" | "SHORTLISTED" | "REJECTED";
 
@@ -46,36 +47,125 @@ export async function applyToJob(userId: string, jobId: string, resumeId: string
       prisma.jobPosting.update({ where: { id: job.id }, data: { embedding } })
     );
 
-  // Do all AI work before writing the application: if Gemini fails, nothing half-finished is left
-  // behind and the candidate can simply apply again.
-  let [resumeEmbedding, jobEmbedding, gaps] = await Promise.all([
-    embedResume(resume.embedding),
-    embedJob(job.embedding),
-    generateSkillGaps(resumeText, job.description),
-  ]);
-  if (resumeEmbedding.length !== jobEmbedding.length) {
-    // One was stored by an older embedding model with a different size: regenerate both with the current model
-    [resumeEmbedding, jobEmbedding] = await Promise.all([embedResume(null), embedJob(null)]);
+  // Try AI processing, but don't block the application if it fails
+  let matchScore: number | null = null;
+  let gaps: Array<{ skill: string; importance: string }> = [];
+
+  try {
+    // Do all AI work before writing the application
+    let [resumeEmbedding, jobEmbedding, skillGaps] = await Promise.all([
+      embedResume(resume.embedding),
+      embedJob(job.embedding),
+      generateSkillGaps(resumeText, job.description),
+    ]);
+    
+    if (resumeEmbedding.length !== jobEmbedding.length) {
+      // One was stored by an older embedding model with a different size: regenerate both with the current model
+      [resumeEmbedding, jobEmbedding] = await Promise.all([embedResume(null), embedJob(null)]);
+    }
+    
+    const similarity = cosineSimilarity(resumeEmbedding, jobEmbedding);
+    matchScore = Math.round(Math.min(Math.max(similarity, 0), 1) * 100);
+    gaps = skillGaps;
+  } catch (err) {
+    // AI failed, but we'll accept the application anyway
+    logger.warn("AI processing failed during application, will process in background", {
+      error: err instanceof Error ? err.message : String(err),
+      candidateId: candidate.id,
+      jobId,
+    });
+    // matchScore stays null, gaps stay empty - application will be created with pending status
   }
-  const similarity = cosineSimilarity(resumeEmbedding, jobEmbedding);
-  const matchScore = Math.round(Math.min(Math.max(similarity, 0), 1) * 100);
 
   try {
     // Nested create: the application and its skill gaps are written atomically
-    return await prisma.application.create({
+    const application = await prisma.application.create({
       data: {
         candidateId: candidate.id,
         jobId,
         resumeId,
-        matchScore,
+        matchScore, // Will be null if AI failed
         skillGaps: { create: gaps.map((g) => ({ missingSkill: g.skill, importance: g.importance })) },
       },
-      select: { id: true, matchScore: true, status: true, skillGaps: { select: { missingSkill: true, importance: true } } },
+      select: { 
+        id: true, 
+        matchScore: true, 
+        status: true, 
+        skillGaps: { select: { missingSkill: true, importance: true } } 
+      },
     });
+
+    // If AI failed, process in background (best effort, doesn't block response)
+    if (matchScore === null) {
+      processApplicationAI(application.id, resumeId, jobId, resumeText, job).catch((err) => {
+        logger.error("Background AI processing failed", {
+          applicationId: application.id,
+          error: err instanceof Error ? err.message : String(err),
+        });
+      });
+    }
+
+    return application;
   } catch (err) {
     // Two simultaneous apply requests: the unique (candidateId, jobId) constraint rejects the second
     if (isUniqueViolation(err)) throw conflict("You've already applied to this job");
     throw err;
+  }
+}
+
+/** Background processing of AI analysis for applications where initial AI call failed */
+async function processApplicationAI(
+  applicationId: string,
+  resumeId: string,
+  jobId: string,
+  resumeText: string,
+  job: { title: string; description: string; embedding: number[] }
+) {
+  try {
+    const resume = await prisma.resume.findUnique({ where: { id: resumeId }, select: { embedding: true } });
+    if (!resume) return;
+
+    // Retry embeddings generation
+    let resumeEmbedding = resume.embedding.length > 0 ? resume.embedding : await generateEmbedding(resumeText);
+    let jobEmbedding = job.embedding.length > 0 ? job.embedding : await generateEmbedding(jobEmbeddingText(job));
+
+    if (resumeEmbedding.length !== jobEmbedding.length) {
+      [resumeEmbedding, jobEmbedding] = await Promise.all([
+        generateEmbedding(resumeText),
+        generateEmbedding(jobEmbeddingText(job)),
+      ]);
+      // Update stored embeddings for future use
+      await Promise.all([
+        prisma.resume.update({ where: { id: resumeId }, data: { embedding: resumeEmbedding } }),
+        prisma.jobPosting.update({ where: { id: jobId }, data: { embedding: jobEmbedding } }),
+      ]);
+    }
+
+    const similarity = cosineSimilarity(resumeEmbedding, jobEmbedding);
+    const matchScore = Math.round(Math.min(Math.max(similarity, 0), 1) * 100);
+
+    // Generate skill gaps
+    const skillGaps = await generateSkillGaps(resumeText, job.description);
+
+    // Update application with computed values
+    await prisma.application.update({
+      where: { id: applicationId },
+      data: {
+        matchScore,
+        skillGaps: {
+          deleteMany: {}, // Clear any old gaps
+          create: skillGaps.map((g) => ({ missingSkill: g.skill, importance: g.importance })),
+        },
+      },
+    });
+
+    logger.info("Background AI processing completed", { applicationId, matchScore });
+  } catch (err) {
+    logger.error("Background AI processing failed permanently", {
+      applicationId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+    // Don't throw - this is background processing
   }
 }
 
