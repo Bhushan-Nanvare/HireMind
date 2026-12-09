@@ -41,14 +41,15 @@ export async function createUser(
 /** Posts a job through the API, as the recruiter would. */
 export async function createJob(
   recruiter: TestUser,
-  overrides: { title?: string; description?: string } = {}
-): Promise<{ id: string; title: string; status: string }> {
+  overrides: { title?: string; description?: string; voiceOnly?: boolean } = {}
+): Promise<{ id: string; title: string; status: string; voiceOnly: boolean }> {
   const res = await api
     .post("/api/jobs")
     .set(auth(recruiter.token))
     .send({
       title: overrides.title ?? "Senior Backend Engineer",
       description: overrides.description ?? "Node.js, TypeScript and PostgreSQL. Kubernetes and GraphQL a plus.",
+      ...(overrides.voiceOnly === undefined ? {} : { voiceOnly: overrides.voiceOnly }),
     });
   if (res.status !== 201) throw new Error(`Creating the job failed: ${res.status} ${res.body?.error}`);
   return res.body.data;

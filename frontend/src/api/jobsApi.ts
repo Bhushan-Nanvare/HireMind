@@ -18,8 +18,15 @@ export interface OwnJob {
   title: string;
   description: string;
   status: JobStatus;
+  voiceOnly: boolean;
   createdAt: string;
   applicantCount: number;
+}
+
+export interface JobInput {
+  title: string;
+  description: string;
+  voiceOnly: boolean;
 }
 
 /** Open jobs only */
@@ -38,13 +45,13 @@ export async function listMyJobs(): Promise<OwnJob[]> {
   return res.data.data;
 }
 
-export async function createJob(title: string, description: string): Promise<OwnJob> {
-  const res = await api.post("/jobs", { title, description });
+export async function createJob(input: JobInput): Promise<OwnJob> {
+  const res = await api.post("/jobs", input);
   return res.data.data;
 }
 
-export async function updateJob(jobId: string, title: string, description: string): Promise<OwnJob> {
-  const res = await api.patch(`/jobs/${jobId}`, { title, description });
+export async function updateJob(jobId: string, input: JobInput): Promise<OwnJob> {
+  const res = await api.patch(`/jobs/${jobId}`, input);
   return res.data.data;
 }
 

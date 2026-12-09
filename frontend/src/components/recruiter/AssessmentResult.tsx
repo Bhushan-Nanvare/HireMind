@@ -1,31 +1,11 @@
 import { getAssessmentResult } from "../../api/mcqApi";
-import { Badge, Card, ErrorMessage, LoadingState } from "../common/ui";
-import { plural } from "../../utils/format";
+import { assessmentSignalLines } from "../../utils/signals";
 import { useApiData } from "../../utils/useApiData";
+import { Badge, Card, ErrorMessage, LoadingState } from "../common/ui";
+import CaptureReview from "./CaptureReview";
 
 function duration(seconds: number): string {
   return `${Math.floor(seconds / 60)}m ${seconds % 60}s`;
-}
-
-type Events = NonNullable<NonNullable<Awaited<ReturnType<typeof getAssessmentResult>>["attempt"]>["events"]>;
-
-function signalLines(events: Events): string[] {
-  const count = (type: string) => events.filter((event) => event.eventType === type).length;
-  const fast = events.find((event) => event.eventType === "ANSWERED_TOO_FAST");
-  return [
-    count("TAB_SWITCH") > 0 && `${plural(count("TAB_SWITCH"), "tab switch", "tab switches")} away from the assessment`,
-    count("COPY_PASTE") > 0 && `${plural(count("COPY_PASTE"), "copy action")} on the page`,
-    count("FULLSCREEN_EXIT") > 0 && `Left fullscreen ${plural(count("FULLSCREEN_EXIT"), "time")}`,
-    count("WINDOW_BLUR") > 0 && `Window lost focus ${plural(count("WINDOW_BLUR"), "time")}`,
-    count("NAVIGATION_AWAY") > 0 && `Attempted to leave the page ${plural(count("NAVIGATION_AWAY"), "time")}`,
-    count("CAMERA_DENIED") > 0 && "Camera access was denied",
-    count("CAMERA_LOST") > 0 && `Camera disconnected ${plural(count("CAMERA_LOST"), "time")}`,
-    count("COPY_BLOCKED") > 0 && `${plural(count("COPY_BLOCKED"), "blocked copy or shortcut attempt")}`,
-    count("PASTE_BLOCKED") > 0 && `${plural(count("PASTE_BLOCKED"), "blocked paste attempt")}`,
-    count("RIGHT_CLICK") > 0 && `${plural(count("RIGHT_CLICK"), "right-click attempt")}`,
-    count("MULTIPLE_FACES") > 0 && `Multiple faces detected in camera ${plural(count("MULTIPLE_FACES"), "time")}`,
-    fast && `Answered unusually fast: about ${String(fast.metadata?.medianSeconds ?? "a few")}s per question, with a high score`,
-  ].filter((line): line is string => typeof line === "string");
 }
 
 export default function AssessmentResult({ applicationId }: { applicationId: string }) {
@@ -55,7 +35,7 @@ export default function AssessmentResult({ applicationId }: { applicationId: str
     );
   }
 
-  const signals = signalLines(attempt.events);
+  const signals = assessmentSignalLines(attempt.events);
   return (
     <Card>
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -103,6 +83,8 @@ export default function AssessmentResult({ applicationId }: { applicationId: str
           </div>
         )}
       </div>
+
+      <CaptureReview events={attempt.events} onReviewed={result.reload} />
 
       <details className="mt-4">
         <summary className="cursor-pointer text-sm font-medium text-slate-700">Question by question</summary>

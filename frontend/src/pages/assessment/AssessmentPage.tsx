@@ -255,26 +255,34 @@ function SystemCheck({
   onReady: () => void;
 }) {
   const [cameraOk, setCameraOk] = useState(!requireCamera);
-  const [checking, setChecking] = useState(false);
+  const [checking, setChecking] = useState(requireCamera);
   const [cameraError, setCameraError] = useState("");
 
-  async function checkCamera() {
+  // Opens and immediately releases the devices, only to trigger the permission prompt
+  const probeCamera = useCallback(
+    () =>
+      navigator.mediaDevices
+        .getUserMedia({ video: true, audio: true })
+        .then((stream) => {
+          stream.getTracks().forEach((t) => t.stop());
+          setCameraOk(true);
+          setCameraError("");
+        })
+        .catch(() =>
+          setCameraError("Camera or microphone access was denied. Allow both in your browser's site settings and try again.")
+        )
+        .finally(() => setChecking(false)),
+    []
+  );
+
+  function checkCamera() {
     setChecking(true);
-    setCameraError("");
-    try {
-      const stream = await navigator.mediaDevices.getUserMedia({ video: true });
-      stream.getTracks().forEach((t) => t.stop());
-      setCameraOk(true);
-    } catch {
-      setCameraError("Camera access was denied. Please allow camera access in your browser settings and try again.");
-    } finally {
-      setChecking(false);
-    }
+    void probeCamera();
   }
 
   useEffect(() => {
-    if (requireCamera) checkCamera();
-  }, [requireCamera]);
+    if (requireCamera) void probeCamera();
+  }, [requireCamera, probeCamera]);
 
   const ready = cameraOk;
 
@@ -290,12 +298,8 @@ function SystemCheck({
             {cameraOk ? "✓" : "✗"}
           </span>
           <span className="text-slate-700">
-            {requireCamera ? (cameraOk ? "Camera access granted" : "Camera access required") : "Camera not required"}
+            {requireCamera ? (cameraOk ? "Camera and microphone ready" : "Camera and microphone access required") : "Camera not required"}
           </span>
-        </li>
-        <li className="flex items-center gap-3 text-sm">
-          <span className="h-5 w-5 rounded-full flex items-center justify-center text-xs font-bold bg-green-100 text-green-700">✓</span>
-          <span className="text-slate-700">Browser supported</span>
         </li>
       </ul>
       {cameraError && <p className="mt-3 text-sm text-red-600">{cameraError}</p>}
@@ -324,7 +328,6 @@ export default function AssessmentPage() {
   const [startError, setStartError] = useState("");
   const [running, setRunning] = useState<AttemptView | null>(null);
   const [finishedView, setFinishedView] = useState<AttemptView | null>(null);
-  const autoSubmitRef = useRef<(() => void) | null>(null);
 
   async function handleStart() {
     setStarting(true);
@@ -339,9 +342,16 @@ export default function AssessmentPage() {
     }
   }
 
-  const handleAutoSubmit = useCallback(() => {
-    if (autoSubmitRef.current) autoSubmitRef.current();
+  const finish = useCallback((view: AttemptView) => {
+    if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
+    setFinishedView(view);
   }, []);
+
+  // The server already submitted the attempt; fetch the final view to show the result
+  const handleAutoSubmitted = useCallback(() => {
+    if (!running) return;
+    submitAssessment(running.id).then(finish, () => overview.reload());
+  }, [running, finish, overview]);
 
   const back = <BackLink to="/candidate/applications">My applications</BackLink>;
 
@@ -373,20 +383,14 @@ export default function AssessmentPage() {
     return (
       <ExamShell
         attemptId={running.id}
-        requireCamera={test?.requireCamera ?? true}
-        tabSwitchLimit={test?.tabSwitchLimit ?? 3}
-        allowFullscreenExit={test?.allowFullscreenExit ?? false}
-        onAutoSubmit={handleAutoSubmit}
+        requireCamera={test?.requireCamera ?? false}
+        tabSwitchLimit={test?.tabSwitchLimit ?? 0}
+        initialTabSwitches={running.tabSwitches}
+        allowFullscreenExit={test?.allowFullscreenExit ?? true}
+        onAutoSubmitted={handleAutoSubmitted}
       >
         {header}
-        <Runner
-          key={running.id}
-          attempt={running}
-          onFinished={(view) => {
-            if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
-            setFinishedView(view);
-          }}
-        />
+        <Runner key={running.id} attempt={running} onFinished={finish} />
       </ExamShell>
     );
   }
@@ -428,21 +432,29 @@ export default function AssessmentPage() {
           <li>You can go back to earlier questions and flag any you want to revisit. There's one attempt only.</li>
           {test.requireCamera && (
             <li>
-              Your camera will be on throughout the assessment. You'll see a preview in the corner.
-              The camera feed stays on your device and is not recorded.
+              Your camera and microphone are on throughout, and you'll see a camera preview in the corner. Video and
+              sound are not recorded continuously. When something is flagged (you leave the tab or fullscreen, no face
+              or more than one face is in view, or there's sustained loud sound), one still photo from your camera is
+              saved with that event.
+            </li>
+          )}
+          {test.requireCamera && (
+            <li>
+              Only the recruiter for this job can see those photos. They are deleted automatically after 90 days.
             </li>
           )}
           <li>
-            The assessment runs in fullscreen mode. Copying, pasting, right-clicking, and keyboard shortcuts are disabled.
+            {test.allowFullscreenExit ? "" : "The assessment runs in fullscreen. "}Copying, pasting and right-clicking
+            are disabled.
           </li>
           <li>
-            Switching tabs or leaving the window is recorded.
+            Leaving the tab or window is recorded.
             {test.tabSwitchLimit > 0 && (
-              <> After {test.tabSwitchLimit} tab switches, your assessment will be auto-submitted.</>
+              <> After {test.tabSwitchLimit} tab switches your assessment is submitted automatically.</>
             )}
           </li>
           <li>
-            All activity is shown to the recruiter as signals to review, not as automatic decisions.
+            Everything recorded is shown to the recruiter as signals to review, not as automatic decisions.
           </li>
         </ul>
         {inProgress ? (
@@ -457,7 +469,7 @@ export default function AssessmentPage() {
             />
             <span>
               I understand how the assessment works and agree to this activity being recorded
-              {test.requireCamera ? ", including my camera being active during the test" : ""}.
+              {test.requireCamera ? ", including the photos described above" : ""}.
             </span>
           </label>
         )}

@@ -20,6 +20,7 @@ const ownJobSelect = {
   title: true,
   description: true,
   status: true,
+  voiceOnly: true,
   createdAt: true,
   _count: { select: { applications: true } },
 } as const;
@@ -61,12 +62,18 @@ async function getOwnedJob(userId: string, jobId: string) {
   return job;
 }
 
-export async function createJob(userId: string, title: string, description: string) {
+export interface JobInput {
+  title: string;
+  description: string;
+  voiceOnly?: boolean | undefined;
+}
+
+export async function createJob(userId: string, { title, description, voiceOnly }: JobInput) {
   const recruiterId = await getRecruiterId(userId);
   // A Gemini outage shouldn't block posting a job: the first application generates the missing embedding
   const embedding = await embeddingOrEmpty(title, description);
   const job = await prisma.jobPosting.create({
-    data: { recruiterId, title, description, embedding },
+    data: { recruiterId, title, description, embedding, ...(voiceOnly === undefined ? {} : { voiceOnly }) },
     select: ownJobSelect,
   });
   return withApplicantCount(job);
@@ -82,7 +89,7 @@ export async function listMyJobs(userId: string) {
   return jobs.map(withApplicantCount);
 }
 
-export async function updateJob(userId: string, jobId: string, title: string, description: string) {
+export async function updateJob(userId: string, jobId: string, { title, description, voiceOnly }: JobInput) {
   const current = await getOwnedJob(userId, jobId);
   // Re-embed only when the text changed. Existing applicants keep the match score they applied with.
   const textChanged = current.title !== title || current.description !== description;
@@ -90,7 +97,7 @@ export async function updateJob(userId: string, jobId: string, title: string, de
 
   const job = await prisma.jobPosting.update({
     where: { id: jobId },
-    data: { title, description, ...(embedding ? { embedding } : {}) },
+    data: { title, description, ...(embedding ? { embedding } : {}), ...(voiceOnly === undefined ? {} : { voiceOnly }) },
     select: ownJobSelect,
   });
   return withApplicantCount(job);

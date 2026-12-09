@@ -1,4 +1,4 @@
-﻿import { prisma, isUniqueViolation } from "../../shared/prisma";
+import { prisma, isUniqueViolation } from "../../shared/prisma";
 import { generateEmbedding, cosineSimilarity, generateSkillGaps } from "../../shared/embeddings";
 import { sendEmailInBackground } from "../../shared/email";
 import { applicationStatusEmail } from "../../shared/emailTemplates";
@@ -38,6 +38,53 @@ export async function applyToJob(userId: string, jobId: string, resumeId: string
   });
   if (existing) throw conflict("You've already applied to this job");
 
+  let analysis: Analysis | null = null;
+  try {
+    analysis = await analyzeMatch(resume, resumeText, job);
+  } catch (err) {
+    // Don't turn the candidate away because Gemini is down or out of quota: save the application and
+    // retry the analysis later (see retryPendingAnalyses)
+    logger.warn("Match analysis failed; it will be retried", {
+      jobId,
+      error: err instanceof Error ? err.message : String(err),
+    });
+  }
+
+  try {
+    // Nested create: the application and its skill gaps are written atomically
+    return await prisma.application.create({
+      data: {
+        candidateId: candidate.id,
+        jobId,
+        resumeId,
+        matchScore: analysis?.matchScore ?? null,
+        ...(analysis ? {} : { aiStatus: "PENDING" as const, aiAttempts: 1, aiRetryAt: retryTime(1) }),
+        skillGaps: { create: (analysis?.gaps ?? []).map((g) => ({ missingSkill: g.skill, importance: g.importance })) },
+      },
+      select: {
+        id: true,
+        matchScore: true,
+        aiStatus: true,
+        status: true,
+        skillGaps: { select: { missingSkill: true, importance: true } },
+      },
+    });
+  } catch (err) {
+    // Two simultaneous apply requests: the unique (candidateId, jobId) constraint rejects the second
+    if (isUniqueViolation(err)) throw conflict("You've already applied to this job");
+    throw err;
+  }
+}
+
+type Analysis = { matchScore: number; gaps: { skill: string; importance: string }[] };
+type JobForAnalysis = { id: string; title: string; description: string; embedding: number[] };
+
+/** Match score and skill gaps for a resume against a job. Throws when Gemini can't be reached. */
+async function analyzeMatch(
+  resume: { id: string; embedding: number[] },
+  resumeText: string,
+  job: JobForAnalysis
+): Promise<Analysis> {
   const embedResume = (stored: number[] | null) =>
     ensureEmbedding(stored, resumeText, (embedding) =>
       prisma.resume.update({ where: { id: resume.id }, data: { embedding } })
@@ -47,126 +94,105 @@ export async function applyToJob(userId: string, jobId: string, resumeId: string
       prisma.jobPosting.update({ where: { id: job.id }, data: { embedding } })
     );
 
-  // Try AI processing, but don't block the application if it fails
-  let matchScore: number | null = null;
-  let gaps: Array<{ skill: string; importance: string }> = [];
-
-  try {
-    // Do all AI work before writing the application
-    let [resumeEmbedding, jobEmbedding, skillGaps] = await Promise.all([
-      embedResume(resume.embedding),
-      embedJob(job.embedding),
-      generateSkillGaps(resumeText, job.description),
-    ]);
-    
-    if (resumeEmbedding.length !== jobEmbedding.length) {
-      // One was stored by an older embedding model with a different size: regenerate both with the current model
-      [resumeEmbedding, jobEmbedding] = await Promise.all([embedResume(null), embedJob(null)]);
-    }
-    
-    const similarity = cosineSimilarity(resumeEmbedding, jobEmbedding);
-    matchScore = Math.round(Math.min(Math.max(similarity, 0), 1) * 100);
-    gaps = skillGaps;
-  } catch (err) {
-    // AI failed, but we'll accept the application anyway
-    logger.warn("AI processing failed during application, will process in background", {
-      error: err instanceof Error ? err.message : String(err),
-      candidateId: candidate.id,
-      jobId,
-    });
-    // matchScore stays null, gaps stay empty - application will be created with pending status
+  let [resumeEmbedding, jobEmbedding, gaps] = await Promise.all([
+    embedResume(resume.embedding),
+    embedJob(job.embedding),
+    generateSkillGaps(resumeText, job.description),
+  ]);
+  if (resumeEmbedding.length !== jobEmbedding.length) {
+    // One was stored by an older embedding model with a different size: regenerate both with the current model
+    [resumeEmbedding, jobEmbedding] = await Promise.all([embedResume(null), embedJob(null)]);
   }
-
-  try {
-    // Nested create: the application and its skill gaps are written atomically
-    const application = await prisma.application.create({
-      data: {
-        candidateId: candidate.id,
-        jobId,
-        resumeId,
-        matchScore, // Will be null if AI failed
-        skillGaps: { create: gaps.map((g) => ({ missingSkill: g.skill, importance: g.importance })) },
-      },
-      select: { 
-        id: true, 
-        matchScore: true, 
-        status: true, 
-        skillGaps: { select: { missingSkill: true, importance: true } } 
-      },
-    });
-
-    // If AI failed, process in background (best effort, doesn't block response)
-    if (matchScore === null) {
-      processApplicationAI(application.id, resumeId, jobId, resumeText, job).catch((err) => {
-        logger.error("Background AI processing failed", {
-          applicationId: application.id,
-          error: err instanceof Error ? err.message : String(err),
-        });
-      });
-    }
-
-    return application;
-  } catch (err) {
-    // Two simultaneous apply requests: the unique (candidateId, jobId) constraint rejects the second
-    if (isUniqueViolation(err)) throw conflict("You've already applied to this job");
-    throw err;
-  }
+  const similarity = cosineSimilarity(resumeEmbedding, jobEmbedding);
+  return { matchScore: Math.round(Math.min(Math.max(similarity, 0), 1) * 100), gaps };
 }
 
-/** Background processing of AI analysis for applications where initial AI call failed */
-async function processApplicationAI(
-  applicationId: string,
-  resumeId: string,
-  jobId: string,
-  resumeText: string,
-  job: { title: string; description: string; embedding: number[] }
-) {
+// Wait before each retry; after the last one the analysis is marked FAILED and the recruiter can retry by hand
+const RETRY_DELAYS_MINUTES = [2, 15, 60, 6 * 60];
+const RETRIES_PER_PAGE_LOAD = 3;
+
+function retryTime(attempts: number): Date | null {
+  const minutes = RETRY_DELAYS_MINUTES[attempts - 1];
+  return minutes === undefined ? null : new Date(Date.now() + minutes * 60_000);
+}
+
+/** Runs one retry of a pending analysis. Safe to call from several requests at once: only one claims it. */
+async function retryAnalysis(applicationId: string): Promise<void> {
+  const now = new Date();
+  const claimed = await prisma.application.updateMany({
+    where: { id: applicationId, aiStatus: "PENDING", aiRetryAt: { lte: now } },
+    data: { aiRetryAt: new Date(now.getTime() + 5 * 60_000) },
+  });
+  if (claimed.count === 0) return;
+
+  const application = await prisma.application.findUniqueOrThrow({
+    where: { id: applicationId },
+    select: {
+      aiAttempts: true,
+      resume: { select: { id: true, embedding: true, parsedText: true } },
+      jobPosting: { select: { id: true, title: true, description: true, embedding: true } },
+    },
+  });
+
   try {
-    const resume = await prisma.resume.findUnique({ where: { id: resumeId }, select: { embedding: true } });
-    if (!resume) return;
-
-    // Retry embeddings generation
-    let resumeEmbedding = resume.embedding.length > 0 ? resume.embedding : await generateEmbedding(resumeText);
-    let jobEmbedding = job.embedding.length > 0 ? job.embedding : await generateEmbedding(jobEmbeddingText(job));
-
-    if (resumeEmbedding.length !== jobEmbedding.length) {
-      [resumeEmbedding, jobEmbedding] = await Promise.all([
-        generateEmbedding(resumeText),
-        generateEmbedding(jobEmbeddingText(job)),
-      ]);
-      // Update stored embeddings for future use
-      await Promise.all([
-        prisma.resume.update({ where: { id: resumeId }, data: { embedding: resumeEmbedding } }),
-        prisma.jobPosting.update({ where: { id: jobId }, data: { embedding: jobEmbedding } }),
-      ]);
-    }
-
-    const similarity = cosineSimilarity(resumeEmbedding, jobEmbedding);
-    const matchScore = Math.round(Math.min(Math.max(similarity, 0), 1) * 100);
-
-    // Generate skill gaps
-    const skillGaps = await generateSkillGaps(resumeText, job.description);
-
-    // Update application with computed values
+    const { matchScore, gaps } = await analyzeMatch(
+      application.resume,
+      application.resume.parsedText ?? "",
+      application.jobPosting
+    );
     await prisma.application.update({
       where: { id: applicationId },
       data: {
         matchScore,
-        skillGaps: {
-          deleteMany: {}, // Clear any old gaps
-          create: skillGaps.map((g) => ({ missingSkill: g.skill, importance: g.importance })),
-        },
+        aiStatus: "READY",
+        aiRetryAt: null,
+        skillGaps: { deleteMany: {}, create: gaps.map((g) => ({ missingSkill: g.skill, importance: g.importance })) },
       },
     });
-
-    logger.info("Background AI processing completed", { applicationId, matchScore });
   } catch (err) {
-    logger.error("Background AI processing failed permanently", {
+    const attempts = application.aiAttempts + 1;
+    const next = retryTime(attempts);
+    await prisma.application.update({
+      where: { id: applicationId },
+      data: { aiAttempts: attempts, aiStatus: next ? "PENDING" : "FAILED", aiRetryAt: next },
+    });
+    logger.warn("Match analysis retry failed", {
       applicationId,
+      attempts,
       error: err instanceof Error ? err.message : String(err),
     });
-    // Don't throw - this is background processing
   }
+}
+
+/** Retries a few due analyses for a job. Called when its applicant list is opened, so no scheduler is needed. */
+export async function retryPendingAnalyses(jobId: string): Promise<void> {
+  const due = await prisma.application.findMany({
+    where: { jobId, aiStatus: "PENDING", aiRetryAt: { lte: new Date() } },
+    select: { id: true },
+    take: RETRIES_PER_PAGE_LOAD,
+  });
+  for (const { id } of due) await retryAnalysis(id);
+}
+
+/** The recruiter's "Retry analysis" button, for an analysis that ran out of automatic retries. */
+export async function retryAnalysisNow(userId: string, applicationId: string) {
+  const recruiterId = await getRecruiterId(userId);
+  const application = await prisma.application.findUnique({
+    where: { id: applicationId },
+    select: { aiStatus: true, jobPosting: { select: { recruiterId: true } } },
+  });
+  if (!application || application.jobPosting.recruiterId !== recruiterId) throw notYourApplication();
+  if (application.aiStatus === "READY") throw conflict("This application has already been analysed");
+
+  await prisma.application.update({
+    where: { id: applicationId },
+    data: { aiStatus: "PENDING", aiAttempts: 0, aiRetryAt: new Date() },
+  });
+  await retryAnalysis(applicationId);
+  return prisma.application.findUniqueOrThrow({
+    where: { id: applicationId },
+    select: { id: true, aiStatus: true, matchScore: true },
+  });
 }
 
 /** Returns the stored embedding, first generating and saving it if it's missing (e.g. jobs posted before embeddings existed). */
@@ -192,6 +218,7 @@ export async function listMyApplications(userId: string) {
       id: true,
       status: true,
       matchScore: true,
+      aiStatus: true,
       createdAt: true,
       jobPosting: {
         select: {
@@ -222,12 +249,17 @@ export async function listApplicantsForJob(userId: string, jobId: string) {
   }
 
   await finalizeExpiredForJob(jobId);
+  // In the background: the list shows "analysis pending" now and the score on a later visit
+  retryPendingAnalyses(jobId).catch((err) =>
+    logger.warn("Could not retry pending analyses", { jobId, error: err instanceof Error ? err.message : String(err) })
+  );
   const applications = await prisma.application.findMany({
     where: { jobId },
     orderBy: { createdAt: "desc" },
     select: {
       id: true,
       matchScore: true,
+      aiStatus: true,
       status: true,
       createdAt: true,
       candidate: { select: { fullName: true, user: { select: { email: true } } } },
@@ -264,6 +296,7 @@ export async function getApplicationForRecruiter(userId: string, applicationId: 
       id: true,
       status: true,
       matchScore: true,
+      aiStatus: true,
       createdAt: true,
       jobPosting: { select: { id: true, title: true, status: true, recruiterId: true } },
       candidate: { select: { fullName: true, user: { select: { email: true } } } },

@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 vi.mock("../src/shared/embeddings", async () => (await import("./helpers/aiMock")).embeddingsMock());
 vi.mock("../src/shared/email", async () => (await import("./helpers/emailMock")).emailMock());
 
+import * as ai from "../src/shared/embeddings";
+import { retryPendingAnalyses } from "../src/modules/applications/applications.service";
 import { api, auth } from "./helpers/app";
 import { prisma, resetDatabase } from "./helpers/db";
 import { clearEmails, lastEmailTo, sentEmails } from "./helpers/emailMock";
@@ -27,6 +29,57 @@ describe("applying", () => {
     expect(res.body.data.matchScore).toBeLessThanOrEqual(100);
     expect(res.body.data.status).toBe("APPLIED");
     expect(res.body.data.skillGaps.length).toBeGreaterThan(0);
+  });
+
+  it("keeps the application when the match analysis fails, and fills it in on a later retry", async () => {
+    const recruiter = await createUser("RECRUITER", "Acme Corp");
+    const candidate = await createUser("CANDIDATE", "Casey");
+    const job = await createJob(recruiter);
+    const resume = await seedResume(candidate);
+    vi.mocked(ai.generateSkillGaps).mockRejectedValueOnce(new ai.AiServiceError(new Error("quota")));
+
+    const res = await api.post("/api/applications").set(auth(candidate.token)).send({ jobId: job.id, resumeId: resume.id });
+    expect(res.status).toBe(201);
+    expect(res.body.data).toMatchObject({ matchScore: null, aiStatus: "PENDING" });
+
+    // Not due yet, so a retry now does nothing
+    await retryPendingAnalyses(job.id);
+    expect((await prisma.application.findUniqueOrThrow({ where: { id: res.body.data.id } })).aiStatus).toBe("PENDING");
+
+    await prisma.application.update({ where: { id: res.body.data.id }, data: { aiRetryAt: new Date(Date.now() - 1000) } });
+    await retryPendingAnalyses(job.id);
+    const retried = await prisma.application.findUniqueOrThrow({
+      where: { id: res.body.data.id },
+      include: { skillGaps: true },
+    });
+    expect(retried.aiStatus).toBe("READY");
+    expect(retried.matchScore).not.toBeNull();
+    expect(retried.skillGaps.length).toBeGreaterThan(0);
+  });
+
+  it("marks the analysis failed after the last retry, and lets the recruiter retry it by hand", async () => {
+    const recruiter = await createUser("RECRUITER", "Acme Corp");
+    const candidate = await createUser("CANDIDATE", "Casey");
+    const job = await createJob(recruiter);
+    const resume = await seedResume(candidate);
+    const application = await seedApplication(candidate, job.id, resume.id);
+    await prisma.application.update({
+      where: { id: application.id },
+      data: { matchScore: null, aiStatus: "PENDING", aiAttempts: 4, aiRetryAt: new Date(Date.now() - 1000) },
+    });
+    vi.mocked(ai.generateSkillGaps).mockRejectedValueOnce(new ai.AiServiceError(new Error("quota")));
+
+    await retryPendingAnalyses(job.id);
+    expect((await prisma.application.findUniqueOrThrow({ where: { id: application.id } })).aiStatus).toBe("FAILED");
+
+    const other = await createUser("RECRUITER", "Other Co");
+    const blocked = await api.post(`/api/applications/${application.id}/retry-analysis`).set(auth(other.token));
+    expect(blocked.status).toBe(404);
+
+    const retried = await api.post(`/api/applications/${application.id}/retry-analysis`).set(auth(recruiter.token));
+    expect(retried.status).toBe(200);
+    expect(retried.body.data.aiStatus).toBe("READY");
+    expect(retried.body.data.matchScore).not.toBeNull();
   });
 
   it("won't let the same candidate apply twice", async () => {

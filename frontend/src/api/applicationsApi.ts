@@ -14,9 +14,13 @@ export interface Report {
   recommendation: string;
 }
 
+/** PENDING: Gemini was unavailable when they applied, and the match analysis is retried automatically */
+export type AiStatus = "READY" | "PENDING" | "FAILED";
+
 export interface ApplyResult {
   id: string;
   matchScore: number | null;
+  aiStatus: AiStatus;
   status: ApplicationStatus;
   skillGaps: SkillGap[];
 }
@@ -26,6 +30,7 @@ export interface MyApplication {
   id: string;
   status: ApplicationStatus;
   matchScore: number | null;
+  aiStatus: AiStatus;
   createdAt: string;
   jobPosting: {
     id: string;
@@ -49,6 +54,7 @@ export interface AssessmentSummary {
 export interface Applicant {
   id: string;
   matchScore: number | null;
+  aiStatus: AiStatus;
   status: ApplicationStatus;
   createdAt: string;
   candidate: { fullName: string; email: string };
@@ -94,6 +100,7 @@ export interface ApplicationDetail {
   id: string;
   status: ApplicationStatus;
   matchScore: number | null;
+  aiStatus: AiStatus;
   createdAt: string;
   job: { id: string; title: string; status: JobStatus };
   candidate: { fullName: string; email: string };
@@ -144,4 +151,8 @@ export function fetchApplicantResume(applicationId: string): Promise<Blob> {
 
 export function fetchAnswerRecording(applicationId: string, answerId: string): Promise<Blob> {
   return getBlob(`/applications/${applicationId}/answers/${answerId}/audio`);
+}
+
+export async function retryAnalysis(applicationId: string): Promise<{ aiStatus: AiStatus; matchScore: number | null }> {
+  return (await api.post(`/applications/${applicationId}/retry-analysis`)).data.data;
 }

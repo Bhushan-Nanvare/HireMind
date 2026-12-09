@@ -1,160 +1,128 @@
-﻿import fs from "fs/promises";
+import fs from "fs";
 import path from "path";
-import crypto from "crypto";
-import { S3Client, PutObjectCommand, GetObjectCommand, DeleteObjectCommand } from "@aws-sdk/client-s3";
+import { randomUUID } from "crypto";
+import type { Readable } from "stream";
+import { DeleteObjectCommand, GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { notFound } from "./errors";
+import { logger } from "./logger";
 
-// Screenshot/capture storage
-const UPLOAD_DIR = process.env.UPLOAD_DIR || "uploads/captures";
+// Uploads live either on the local disk (default, fine for one server with a persistent disk) or in any
+// S3-compatible bucket (AWS S3, Cloudflare R2, Supabase Storage, MinIO) when STORAGE_DRIVER=s3.
+// References stored in the database are "s3:<key>" for buckets, or a plain relative path for local files,
+// so rows written before S3 was configured keep working.
 
-// Resume and audio file storage
-const LOCAL_STORAGE_DIR = "uploads";
+const S3_PREFIX = "s3:";
 
-/** Returns "s3:<key>" for S3 storage, or a local path like "uploads/resumes/abc123.pdf" for local disk. */
-export type StoredRef = string;
+const usesS3 = () => process.env.STORAGE_DRIVER === "s3";
 
-interface StoreOptions {
-  folder: string;
-  contentType: string;
-  fileName?: string;
-}
+let client: S3Client | undefined;
 
-let s3Client: S3Client | undefined;
-
-function getS3Client(): S3Client {
-  if (!s3Client) {
-    const driver = process.env.STORAGE_DRIVER || "local";
-    if (driver !== "s3") throw new Error("S3 client requested but STORAGE_DRIVER is not s3");
-    s3Client = new S3Client({
-      region: process.env.S3_REGION,
-      endpoint: process.env.S3_ENDPOINT,
+// Created on first use, so env vars are read after dotenv has run
+function s3(): S3Client {
+  if (!client) {
+    const endpoint = process.env.S3_ENDPOINT;
+    client = new S3Client({
+      // R2 and some others accept "auto"; AWS needs the bucket's real region
+      region: process.env.S3_REGION ?? "auto",
+      // Custom endpoints (R2, Supabase, MinIO) address buckets by path
+      ...(endpoint ? { endpoint, forcePathStyle: true } : {}),
       credentials: {
-        accessKeyId: process.env.S3_ACCESS_KEY_ID!,
-        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY!,
+        accessKeyId: process.env.S3_ACCESS_KEY_ID ?? "",
+        secretAccessKey: process.env.S3_SECRET_ACCESS_KEY ?? "",
       },
     });
   }
-  return s3Client;
+  return client;
+}
+
+function bucket(): string {
+  const name = process.env.S3_BUCKET;
+  if (!name) throw new Error("S3_BUCKET is not set");
+  return name;
+}
+
+/** Absolute path of a local upload, or null when it resolves outside uploads/ (paths are relative to the backend's cwd). */
+function resolveLocal(ref: string): string | null {
+  const uploadsRoot = path.resolve("uploads");
+  const absolute = path.resolve(ref);
+  return absolute.startsWith(uploadsRoot + path.sep) ? absolute : null;
 }
 
 /**
- * Moves a file from the multer temp location into storage (S3 or local disk) and returns a ref.
- * The temp file is deleted after upload.
+ * Takes the file multer just wrote and returns the reference to save in the database. Local storage leaves
+ * the file where it is; S3 uploads it and removes the temp file.
  */
-export async function storeUpload(tempPath: string, options: StoreOptions): Promise<StoredRef> {
-  const extension = path.extname(options.fileName || tempPath);
-  const key = `${options.folder}/${crypto.randomBytes(16).toString("hex")}${extension}`;
-  const driver = process.env.STORAGE_DRIVER || "local";
+export async function storeUpload(
+  localPath: string,
+  options: { folder: "resumes" | "audio"; contentType: string; fileName?: string }
+): Promise<string> {
+  if (!usesS3()) return localPath;
 
-  if (driver === "s3") {
-    const fileBuffer = await fs.readFile(tempPath);
-    await getS3Client().send(
-      new PutObjectCommand({
-        Bucket: process.env.S3_BUCKET!,
-        Key: key,
-        Body: fileBuffer,
-        ContentType: options.contentType,
-      })
-    );
-    await fs.unlink(tempPath).catch(() => {});
-    return `s3:${key}`;
-  } else {
-    // Local storage
-    const localPath = path.join(LOCAL_STORAGE_DIR, key);
-    await fs.mkdir(path.dirname(localPath), { recursive: true });
-    await fs.rename(tempPath, localPath);
-    return localPath;
+  const key = `${options.folder}/${randomUUID()}${path.extname(options.fileName ?? "")}`;
+  await s3().send(
+    new PutObjectCommand({
+      Bucket: bucket(),
+      Key: key,
+      Body: await fs.promises.readFile(localPath),
+      ContentType: options.contentType,
+    })
+  );
+  await fs.promises.rm(localPath, { force: true });
+  return `${S3_PREFIX}${key}`;
+}
+
+/** Stores bytes produced by the server itself (e.g. exam camera frames) and returns their reference. */
+export async function storeBuffer(
+  data: Buffer,
+  options: { folder: "captures"; contentType: string; extension: string }
+): Promise<string> {
+  const key = `${options.folder}/${randomUUID()}${options.extension}`;
+  if (usesS3()) {
+    await s3().send(new PutObjectCommand({ Bucket: bucket(), Key: key, Body: data, ContentType: options.contentType }));
+    return `${S3_PREFIX}${key}`;
   }
+
+  const localPath = path.join("uploads", key);
+  await fs.promises.mkdir(path.dirname(localPath), { recursive: true });
+  await fs.promises.writeFile(localPath, data);
+  return localPath.split(path.sep).join("/");
 }
 
-/**
- * Opens a stored file for reading. Returns a readable stream for S3, or an object with
- * createReadStream for local files.
- */
-export async function openStored(ref: StoredRef): Promise<{ createReadStream: () => NodeJS.ReadableStream }> {
-  if (ref.startsWith("s3:")) {
-    const key = ref.slice(3);
-    const response = await getS3Client().send(
-      new GetObjectCommand({
-        Bucket: process.env.S3_BUCKET!,
-        Key: key,
-      })
-    );
-    if (!response.Body) throw new Error("S3 object has no body");
-    // S3 SDK returns a readable stream
-    return {
-      createReadStream: () => response.Body as NodeJS.ReadableStream,
-    };
-  } else {
-    // Local file
-    const localPath = path.resolve(ref);
-    return {
-      createReadStream: () => require("fs").createReadStream(localPath),
-    };
-  }
-}
-
-/**
- * Deletes a stored file. Safe to call even if the file doesn't exist.
- */
-export async function deleteStored(ref: StoredRef): Promise<void> {
-  try {
-    if (ref.startsWith("s3:")) {
-      const key = ref.slice(3);
-      await getS3Client().send(
-        new DeleteObjectCommand({
-          Bucket: process.env.S3_BUCKET!,
-          Key: key,
-        })
-      );
-    } else {
-      // Local file
-      await fs.unlink(path.resolve(ref));
+/** Opens a stored file for streaming, or throws a 404 when it's gone. */
+export async function openStored(ref: string): Promise<{ stream: Readable; size?: number }> {
+  if (ref.startsWith(S3_PREFIX)) {
+    const key = ref.slice(S3_PREFIX.length);
+    try {
+      const object = await s3().send(new GetObjectCommand({ Bucket: bucket(), Key: key }));
+      if (!object.Body) throw new Error("the object has no body");
+      return {
+        stream: object.Body as Readable,
+        ...(object.ContentLength === undefined ? {} : { size: object.ContentLength }),
+      };
+    } catch (err) {
+      logger.warn("Stored file could not be read", { key, reason: err instanceof Error ? err.message : String(err) });
+      throw notFound("This file is no longer available");
     }
-  } catch (err) {
-    // Ignore errors - file may not exist
   }
+
+  const absolute = resolveLocal(ref);
+  const stats = absolute ? await fs.promises.stat(absolute).catch(() => null) : null;
+  if (!absolute || !stats?.isFile()) throw notFound("This file is no longer available");
+  return { stream: fs.createReadStream(absolute), size: stats.size };
 }
 
-// Screenshot capture functions (keeping existing functionality)
-export async function saveCapture(base64Data: string, attemptId: string, type: "camera" | "screen"): Promise<string> {
-  const buffer = Buffer.from(base64Data.replace(/^data:image\/\w+;base64,/, ''), 'base64');
-  const filename = `${attemptId}-${type}-${Date.now()}-${crypto.randomBytes(4).toString('hex')}.jpg`;
-  const filepath = path.join(UPLOAD_DIR, filename);
-  
-  await fs.mkdir(UPLOAD_DIR, { recursive: true });
-  await fs.writeFile(filepath, buffer);
-  
-  return `/${UPLOAD_DIR}/${filename}`;
-}
-
-export async function deleteCapture(url: string): Promise<void> {
-  try {
-    const filepath = path.join(process.cwd(), url);
-    await fs.unlink(filepath);
-  } catch {
-    // Ignore errors
-  }
-}
-
-export async function cleanupOldCaptures(): Promise<number> {
-  const ninetyDaysAgo = Date.now() - (90 * 24 * 60 * 60 * 1000);
-  let deleted = 0;
-  
-  try {
-    const files = await fs.readdir(UPLOAD_DIR);
-    
-    for (const file of files) {
-      const filepath = path.join(UPLOAD_DIR, file);
-      const stats = await fs.stat(filepath);
-      
-      if (stats.mtimeMs < ninetyDaysAgo) {
-        await fs.unlink(filepath);
-        deleted++;
-      }
+/** Deletes a stored file if it's still there. Failures are logged, never thrown. */
+export async function deleteStored(ref: string): Promise<void> {
+  if (ref.startsWith(S3_PREFIX)) {
+    const key = ref.slice(S3_PREFIX.length);
+    try {
+      await s3().send(new DeleteObjectCommand({ Bucket: bucket(), Key: key }));
+    } catch (err) {
+      logger.warn("Stored file could not be deleted", { key, reason: err instanceof Error ? err.message : String(err) });
     }
-  } catch {
-    // Ignore errors
+    return;
   }
-  
-  return deleted;
+
+  const absolute = resolveLocal(ref);
+  if (absolute) await fs.promises.rm(absolute, { force: true });
 }

@@ -199,7 +199,19 @@ export async function getAssessmentResult(userId: string, applicationId: string)
     where: { id: started.id },
     include: {
       questions: { orderBy: { orderIndex: "asc" }, include: { question: true } },
-      events: { orderBy: { createdAt: "asc" }, select: { eventType: true, metadata: true, createdAt: true } },
+      events: {
+        orderBy: { createdAt: "asc" },
+        select: {
+          id: true,
+          eventType: true,
+          metadata: true,
+          createdAt: true,
+          cameraFrameUrl: true,
+          screenshotUrl: true,
+          reviewStatus: true,
+          reviewNotes: true,
+        },
+      },
     },
   });
 
@@ -241,7 +253,11 @@ export async function getAssessmentResult(userId: string, applicationId: string)
       passed: percent === null ? null : percent >= test.passPercent,
       topics: [...byTopic.entries()].map(([topic, value]) => ({ topic, ...value })),
       questions: rows,
-      events: attempt.events,
+      events: attempt.events.map(({ cameraFrameUrl, screenshotUrl, ...event }) => ({
+        ...event,
+        hasCameraFrame: cameraFrameUrl !== null,
+        hasScreenshot: screenshotUrl !== null,
+      })),
     },
   };
 }

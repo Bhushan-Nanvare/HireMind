@@ -4,6 +4,7 @@ import {
   fetchAnswerRecording,
   fetchApplicantResume,
   getApplication,
+  retryAnalysis,
   updateApplicationStatus,
   type ApplicationStatus,
 } from "../../api/applicationsApi";
@@ -96,6 +97,7 @@ export default function ApplicantDetailPage() {
   const detail = useApiData(() => getApplication(applicationId), [applicationId], "Couldn't load this application.");
   useDocumentTitle(detail.data ? detail.data.candidate.fullName : "Applicant");
   const [updating, setUpdating] = useState(false);
+  const [retrying, setRetrying] = useState(false);
 
   if (detail.error) {
     return (
@@ -124,6 +126,24 @@ export default function ApplicantDetailPage() {
       toast.error(errorMessage(err, "Couldn't update the status."));
     } finally {
       setUpdating(false);
+    }
+  }
+
+  async function handleRetryAnalysis() {
+    setRetrying(true);
+    try {
+      const result = await retryAnalysis(application.id);
+      if (result.aiStatus === "READY") {
+        detail.reload();
+        toast.success("Match analysis complete.");
+      } else {
+        detail.setData((prev) => prev && { ...prev, aiStatus: result.aiStatus });
+        toast.error("The AI service is still unavailable. It will be retried automatically.");
+      }
+    } catch (err) {
+      toast.error(errorMessage(err, "Couldn't retry the analysis."));
+    } finally {
+      setRetrying(false);
     }
   }
 
@@ -161,7 +181,12 @@ export default function ApplicantDetailPage() {
 
       <div className="grid gap-4 sm:grid-cols-2">
         <Card>
-          <MatchScore score={application.matchScore} />
+          <MatchScore score={application.matchScore} aiStatus={application.aiStatus} />
+          {application.aiStatus !== "READY" && (
+            <button onClick={handleRetryAnalysis} disabled={retrying} className={`${buttonSecondary} mt-3`}>
+              {retrying ? "Analysing…" : "Retry analysis now"}
+            </button>
+          )}
           <p className="mb-2 mt-4 text-sm font-medium text-slate-700">Skill gaps</p>
           <SkillGapList gaps={application.skillGaps} />
         </Card>

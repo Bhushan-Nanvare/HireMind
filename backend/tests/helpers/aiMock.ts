@@ -49,15 +49,13 @@ export function embeddingsMock() {
     generateNextQuestion: vi.fn(async (context: { difficulty: string; previousQA: unknown[] }) => {
       return `Test question ${context.previousQA.length + 1} (${context.difficulty})`;
     }),
-    // Longer answers score higher, which also exercises the adaptive difficulty
-    evaluateAnswer: vi.fn(async (_question: string, answer: string) => ({
+    // Longer answers score higher, which also exercises the adaptive difficulty. Given the interview so far,
+    // it also writes the next question, as the real one does
+    evaluateAnswer: vi.fn(async (_question: string, answer: string, next?: { previousQA: unknown[] }) => ({
       score: answer.length > 40 ? 8 : 3,
       feedback: "Test feedback.",
       aiLikelihood: 25,
-    })),
-    generateFinalReport: vi.fn(async () => ({
-      summary: "Test summary of the interview.",
-      recommendation: "Recommend — test reason.",
+      ...(next ? { nextQuestion: `Test question ${next.previousQA.length + 2}` } : {}),
     })),
     transcribeAudio: vi.fn(async () => "Transcribed text from the candidate's recording."),
   };

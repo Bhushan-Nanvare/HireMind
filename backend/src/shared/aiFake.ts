@@ -43,23 +43,17 @@ export function fakeNextQuestion(context: { difficulty: string; previousQA: unkn
 }
 
 /** Longer answers score higher, which also exercises the adaptive difficulty. */
-export function fakeEvaluation(answer: string) {
+export function fakeEvaluation(answer: string, next?: { previousQA: unknown[] }) {
   const score = answer.length > 200 ? 9 : answer.length > 40 ? 7 : 3;
+  const difficulty = score >= 7 ? "hard" : score <= 4 ? "easy" : "medium";
   return {
+    ...(next ? { nextQuestion: fakeNextQuestion({ difficulty, previousQA: [...next.previousQA, null] }) } : {}),
     score,
     feedback:
       score >= 7
         ? "Clear and specific, with a concrete example. Could say more about the trade-offs you weighed."
         : "Too brief to judge. Give a specific situation and what you actually did.",
     aiLikelihood: answer.length >= 30 ? 25 : null,
-  };
-}
-
-export function fakeReport() {
-  return {
-    summary:
-      "The candidate answered consistently and gave concrete examples from their own work. Strongest on data modelling, least convincing on operational trade-offs.",
-    recommendation: "Recommend — solid fundamentals and clear communication.",
   };
 }
 

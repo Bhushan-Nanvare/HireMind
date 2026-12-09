@@ -1,220 +1,134 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState, type RefObject } from "react";
+
+// Pinned to the installed package version so the WebAssembly matches the JS API
+const MEDIAPIPE_WASM = "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@1.3.0/wasm";
+const FACE_MODEL =
+  "https://storage.googleapis.com/mediapipe-models/face_detector/blaze_face_short_range/float16/1/blaze_face_short_range.tflite";
+const CHECK_EVERY_MS = 1000;
+const NO_FACE_AFTER_MS = 5000;
+const REPEAT_SIGNAL_AFTER_MS = 30_000;
 
 interface CameraPreviewProps {
+  videoRef: RefObject<HTMLVideoElement | null>;
   onDenied: () => void;
   onLost: () => void;
   onActive: () => void;
   onMultipleFaces: () => void;
   onNoFace: () => void;
-  onFaceRestored: () => void;
-  videoRef?: React.RefObject<HTMLVideoElement | null>;
 }
 
-export default function CameraPreview({ onDenied, onLost, onActive, onMultipleFaces, onNoFace, onFaceRestored, videoRef: externalVideoRef }: CameraPreviewProps) {
-  const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);
-  const streamRef = useRef<MediaStream | null>(null);
+type FaceStatus = "unknown" | "none" | "one" | "many";
+
+async function loadFaceDetector() {
+  const { FaceDetector, FilesetResolver } = await import("@mediapipe/tasks-vision");
+  const fileset = await FilesetResolver.forVisionTasks(MEDIAPIPE_WASM);
+  return FaceDetector.createFromOptions(fileset, {
+    baseOptions: { modelAssetPath: FACE_MODEL },
+    runningMode: "VIDEO",
+    minDetectionConfidence: 0.6,
+  });
+}
+
+/**
+ * Shows the candidate their camera and reports face signals. Uses a trained face detector; where it can't load,
+ * no face signals are reported at all, because a wrong signal is worse than none.
+ */
+export default function CameraPreview({
+  videoRef,
+  onDenied,
+  onLost,
+  onActive,
+  onMultipleFaces,
+  onNoFace,
+}: CameraPreviewProps) {
   const [active, setActive] = useState(false);
-  const [error, setError] = useState("");
-  const [faceCount, setFaceCount] = useState(1);
-  const lastFaceWarning = useRef(0);
-  const lastNoFaceWarning = useRef(0);
-  const noFaceStartTime = useRef<number | null>(null);
-  const previousFaceCount = useRef(1);
+  const [faces, setFaces] = useState<FaceStatus>("unknown");
 
   useEffect(() => {
     let cancelled = false;
+    let stream: MediaStream | null = null;
 
-    async function startCamera() {
-      try {
-        const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "user", width: 320, height: 240 } });
-        if (cancelled) {
-          stream.getTracks().forEach((t) => t.stop());
-          return;
-        }
-        streamRef.current = stream;
-        if (videoRef.current) {
-          videoRef.current.srcObject = stream;
-        }
-        if (externalVideoRef?.current) {
-          externalVideoRef.current.srcObject = stream;
-        }
+    navigator.mediaDevices
+      .getUserMedia({ video: { facingMode: "user", width: 320, height: 240 } })
+      .then((media) => {
+        if (cancelled) return media.getTracks().forEach((track) => track.stop());
+        stream = media;
+        if (videoRef.current) videoRef.current.srcObject = media;
         setActive(true);
         onActive();
-
-        const track = stream.getVideoTracks()[0];
-        if (track) {
-          track.onended = () => {
-            if (!cancelled) {
-              setActive(false);
-              onLost();
-            }
-          };
-        }
-      } catch {
-        if (!cancelled) {
-          setError("Camera access denied");
-          onDenied();
-        }
-      }
-    }
-
-    startCamera();
+        media.getVideoTracks()[0]?.addEventListener("ended", () => {
+          if (cancelled) return;
+          setActive(false);
+          onLost();
+        });
+      })
+      .catch(() => {
+        if (!cancelled) onDenied();
+      });
 
     return () => {
       cancelled = true;
-      if (streamRef.current) {
-        streamRef.current.getTracks().forEach((t) => t.stop());
-      }
+      stream?.getTracks().forEach((track) => track.stop());
     };
-  }, [onDenied, onLost, onActive]);
+  }, [videoRef, onActive, onDenied, onLost]);
 
   useEffect(() => {
-    if (!active || !videoRef.current || !canvasRef.current) return;
+    if (!active) return;
+    let stopped = false;
+    let timer: number | undefined;
+    let detector: Awaited<ReturnType<typeof loadFaceDetector>> | null = null;
+    let missingSince: number | null = null;
+    const lastSignal = { none: 0, many: 0 };
 
-    const video = videoRef.current;
-    const canvas = canvasRef.current;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
+    function check() {
+      const video = videoRef.current;
+      if (stopped || !detector || !video || video.readyState < 2) return;
+      const count = detector.detectForVideo(video, performance.now()).detections.length;
+      const now = Date.now();
+      setFaces(count === 0 ? "none" : count === 1 ? "one" : "many");
 
-    let animId: number;
-    let running = true;
-    const NO_FACE_THRESHOLD = 3000;
-    const CHECK_INTERVAL = 1000;
-
-    async function detectFaces() {
-      if (!running || !video.videoWidth || !ctx) {
-        if (running) animId = requestAnimationFrame(detectFaces);
-        return;
-      }
-
-      let detectedFaces = 0;
-
-      if (typeof (window as any).FaceDetector !== "undefined") {
-        try {
-          const detector = new (window as any).FaceDetector({ fastMode: true, maxDetectedFaces: 10 });
-          const faces = await detector.detect(video);
-          detectedFaces = faces.length;
-        } catch {
-          canvas.width = 160;
-          canvas.height = 120;
-          ctx!.drawImage(video, 0, 0, 160, 120);
-          const imageData = ctx!.getImageData(0, 0, 160, 120);
-          detectedFaces = countSkinRegions(imageData);
+      if (count === 0) {
+        missingSince ??= now;
+        if (now - missingSince >= NO_FACE_AFTER_MS && now - lastSignal.none >= REPEAT_SIGNAL_AFTER_MS) {
+          lastSignal.none = now;
+          onNoFace();
         }
       } else {
-        canvas.width = 160;
-        canvas.height = 120;
-        ctx!.drawImage(video, 0, 0, 160, 120);
-        const imageData = ctx!.getImageData(0, 0, 160, 120);
-        detectedFaces = countSkinRegions(imageData);
+        missingSince = null;
       }
-
-      setFaceCount(detectedFaces);
-
-      if (detectedFaces === 0) {
-        if (noFaceStartTime.current === null) {
-          noFaceStartTime.current = Date.now();
-        } else if (Date.now() - noFaceStartTime.current > NO_FACE_THRESHOLD) {
-          if (Date.now() - lastNoFaceWarning.current > 5000) {
-            lastNoFaceWarning.current = Date.now();
-            onNoFace();
-          }
-        }
-      } else {
-        if (noFaceStartTime.current !== null && previousFaceCount.current === 0) {
-          onFaceRestored();
-        }
-        noFaceStartTime.current = null;
-      }
-
-      if (detectedFaces > 1 && Date.now() - lastFaceWarning.current > 10000) {
-        lastFaceWarning.current = Date.now();
+      if (count > 1 && now - lastSignal.many >= REPEAT_SIGNAL_AFTER_MS) {
+        lastSignal.many = now;
         onMultipleFaces();
-      }
-
-      previousFaceCount.current = detectedFaces;
-
-      if (running) {
-        setTimeout(() => {
-          if (running) animId = requestAnimationFrame(detectFaces);
-        }, CHECK_INTERVAL);
       }
     }
 
-    animId = requestAnimationFrame(detectFaces);
+    loadFaceDetector()
+      .then((loaded) => {
+        if (stopped) return loaded.close();
+        detector = loaded;
+        timer = window.setInterval(check, CHECK_EVERY_MS);
+      })
+      .catch(() => setFaces("unknown"));
 
     return () => {
-      running = false;
-      cancelAnimationFrame(animId);
+      stopped = true;
+      window.clearInterval(timer);
+      detector?.close();
     };
-  }, [active, onMultipleFaces, onNoFace, onFaceRestored]);
+  }, [active, videoRef, onMultipleFaces, onNoFace]);
+
+  const label = !active ? "Camera off" : faces === "none" ? "No face visible" : faces === "many" ? "More than one face" : "Camera on";
+  const dot = !active || faces === "none" ? "bg-red-500" : faces === "many" ? "bg-amber-500" : "bg-green-500";
 
   return (
     <div className="fixed bottom-4 right-4 z-50">
       <div className="overflow-hidden rounded-lg border-2 border-slate-700 bg-black shadow-lg">
-        <video
-          ref={videoRef}
-          autoPlay
-          playsInline
-          muted
-          className="h-32 w-44 object-cover"
-          style={{ transform: "scaleX(-1)" }}
-        />
-        <canvas ref={canvasRef} className="hidden" />
-        {error && (
-          <div className="absolute inset-0 flex items-center justify-center bg-red-900/80 text-xs text-white">
-            {error}
-          </div>
-        )}
+        <video ref={videoRef} autoPlay playsInline muted className="h-32 w-44 object-cover" style={{ transform: "scaleX(-1)" }} />
       </div>
       <div className="mt-1 flex items-center gap-1.5">
-        <span className={`h-2 w-2 rounded-full ${active && faceCount === 1 ? "bg-green-500" : active && faceCount === 0 ? "bg-red-500" : active && faceCount > 1 ? "bg-amber-500" : "bg-red-500"}`} />
-        <span className="text-xs text-slate-500">
-          {active ? (faceCount === 0 ? "No face" : faceCount === 1 ? "Camera on" : `${faceCount} faces`) : "Camera off"}
-        </span>
+        <span className={`h-2 w-2 rounded-full ${dot}`} />
+        <span className="text-xs text-slate-500">{label}</span>
       </div>
     </div>
   );
-}
-
-function countSkinRegions(imageData: ImageData): number {
-  const { data, width, height } = imageData;
-  const grid = new Uint8Array(width * height);
-
-  for (let i = 0; i < data.length; i += 4) {
-    const r = data[i]!;
-    const g = data[i + 1]!;
-    const b = data[i + 2]!;
-    if (r > 95 && g > 40 && b > 20 && r > g && r > b && Math.abs(r - g) > 15 && r - b > 15) {
-      grid[i / 4] = 1;
-    }
-  }
-
-  const visited = new Uint8Array(width * height);
-  let regions = 0;
-  const minRegionSize = Math.floor(width * height * 0.03);
-
-  for (let i = 0; i < grid.length; i++) {
-    if (grid[i] && !visited[i]) {
-      let size = 0;
-      const stack = [i];
-      while (stack.length > 0) {
-        const idx = stack.pop()!;
-        if (visited[idx]) continue;
-        visited[idx] = 1;
-        if (!grid[idx]) continue;
-        size++;
-        const x = idx % width;
-        const y = Math.floor(idx / width);
-        if (x > 0) stack.push(idx - 1);
-        if (x < width - 1) stack.push(idx + 1);
-        if (y > 0) stack.push(idx - width);
-        if (y < height - 1) stack.push(idx + width);
-      }
-      if (size >= minRegionSize) regions++;
-    }
-  }
-
-  return regions;
 }

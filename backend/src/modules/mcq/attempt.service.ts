@@ -1,6 +1,8 @@
 import type { $Enums, Prisma } from "../../../generated/prisma";
 import { isUniqueViolation, prisma } from "../../shared/prisma";
 import { badRequest, conflict, notFound } from "../../shared/errors";
+import { deleteStored } from "../../shared/storage";
+import { storeCaptures } from "./captures";
 import { median, percentOf, sameSet, shuffle } from "./grading";
 
 const MAX_EVENTS_PER_ATTEMPT = 100;
@@ -12,6 +14,7 @@ const attemptInclude = {
   test: true,
   application: { select: { candidateId: true } },
   questions: { orderBy: { orderIndex: "asc" }, include: { question: true } },
+  _count: { select: { events: { where: { eventType: "TAB_SWITCH" } } } },
 } satisfies Prisma.McqAttemptInclude;
 
 type AttemptRow = Prisma.McqAttemptGetPayload<{ include: typeof attemptInclude }>;
@@ -103,6 +106,7 @@ function toView(attempt: AttemptRow, withQuestions: boolean) {
     title: attempt.test.title,
     expiresAt: attempt.expiresAt,
     secondsLeft: Math.max(0, Math.round((attempt.expiresAt.getTime() - Date.now()) / 1000)),
+    tabSwitches: attempt._count.events,
     result: submitted && attempt.test.showResult ? resultOf(attempt) : null,
     questions:
       withQuestions && !submitted
@@ -166,20 +170,13 @@ export async function startAttempt(userId: string, applicationId: string) {
   const test = application.jobPosting.mcqTest;
   if (!test?.published) throw notFound("This job has no assessment to take");
 
-  const GRACE_PERIOD_MS = 2 * 60 * 1000;
-
+  // Coming back (refresh, crash, lost connection) is allowed until time runs out, and recorded for the recruiter
   const resume = async (attemptId: string) => {
     const existing = await loadOwnedAttempt(userId, attemptId);
     if (existing.submittedAt) throw conflict("You've already taken this assessment");
-    
-    const timeSinceStart = Date.now() - existing.startedAt.getTime();
-    
-    if (timeSinceStart > GRACE_PERIOD_MS) {
-      await finalizeAttempt(attemptId);
-      throw conflict("Assessment session expired. Your answers have been auto-submitted.");
+    if ((await prisma.mcqEvent.count({ where: { attemptId } })) < MAX_EVENTS_PER_ATTEMPT) {
+      await prisma.mcqEvent.create({ data: { attemptId, eventType: "RESUMED_AFTER_EXIT" } });
     }
-    
-    await logAttemptEvent(userId, attemptId, "RESUMED_AFTER_EXIT");
     return toView(existing, true);
   };
 
@@ -246,37 +243,50 @@ export async function submitAttempt(userId: string, attemptId: string) {
   return toView(await loadOwnedAttempt(userId, attemptId), false);
 }
 
-export async function logAttemptEvent(
-  userId: string,
-  attemptId: string,
-  eventType: $Enums.McqEventType,
-  metadata?: Record<string, unknown>,
-  evidence?: { cameraFrame?: string; screenshot?: string }
-) {
+export interface ClientEvent {
+  eventType: Exclude<$Enums.McqEventType, "ANSWERED_TOO_FAST" | "RESUMED_AFTER_EXIT">;
+  metadata?: Record<string, string | number | boolean> | undefined;
+  cameraFrame?: string | undefined;
+  screenshot?: string | undefined;
+}
+
+/**
+ * Records a signal from the exam page. Tab switches are counted here, not in the browser, so a refresh or a
+ * patched client can't reset them; when the test sets a limit, reaching it submits the attempt.
+ */
+export async function logAttemptEvent(userId: string, attemptId: string, event: ClientEvent) {
   const attempt = await loadOwnedAttempt(userId, attemptId);
-  if (attempt.submittedAt) return;
-  if ((await prisma.mcqEvent.count({ where: { attemptId } })) >= MAX_EVENTS_PER_ATTEMPT) return;
-  
-  let cameraFrameUrl: string | undefined;
-  let screenshotUrl: string | undefined;
-  
-  if (evidence?.cameraFrame) {
-    const { saveCapture } = await import("../../shared/storage.js");
-    cameraFrameUrl = await saveCapture(evidence.cameraFrame, attemptId, "camera");
+  const limit = attempt.test.tabSwitchLimit;
+  const state = (tabSwitches: number, submitted: boolean) => ({ tabSwitches, tabSwitchLimit: limit, submitted });
+  if (attempt.submittedAt) return state(attempt._count.events, true);
+
+  const isSwitch = event.eventType === "TAB_SWITCH";
+  // The cap stops spam, but must never let someone flood events so later tab switches go uncounted
+  const capped = (await prisma.mcqEvent.count({ where: { attemptId } })) >= MAX_EVENTS_PER_ATTEMPT;
+  if (capped && !(isSwitch && limit > 0)) return state(attempt._count.events, false);
+
+  const captures = await storeCaptures(event);
+  const hasCapture = Boolean(captures.cameraFrameUrl || captures.screenshotUrl);
+  try {
+    await prisma.mcqEvent.create({
+      data: {
+        attemptId,
+        eventType: event.eventType,
+        ...(event.metadata ? { metadata: event.metadata } : {}),
+        ...captures,
+        reviewStatus: hasCapture ? "PENDING" : null,
+      },
+    });
+  } catch (err) {
+    for (const ref of [captures.cameraFrameUrl, captures.screenshotUrl]) if (ref) await deleteStored(ref);
+    throw err;
   }
-  
-  if (evidence?.screenshot) {
-    const { saveCapture } = await import("../../shared/storage.js");
-    screenshotUrl = await saveCapture(evidence.screenshot, attemptId, "screen");
+
+  if (!isSwitch) return state(attempt._count.events, false);
+  const tabSwitches = await prisma.mcqEvent.count({ where: { attemptId, eventType: "TAB_SWITCH" } });
+  if (limit > 0 && tabSwitches >= limit) {
+    await finalizeAttempt(attemptId);
+    return state(tabSwitches, true);
   }
-  
-  await prisma.mcqEvent.create({
-    data: {
-      attemptId,
-      eventType,
-      ...(metadata ? { metadata: metadata as Prisma.InputJsonValue } : {}),
-      ...(cameraFrameUrl ? { cameraFrameUrl } : {}),
-      ...(screenshotUrl ? { screenshotUrl } : {}),
-    },
-  });
+  return state(tabSwitches, false);
 }

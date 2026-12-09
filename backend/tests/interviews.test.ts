@@ -18,10 +18,12 @@ beforeEach(async () => {
 });
 
 /** A candidate who has applied to a job, ready to interview. */
-async function readyToInterview(): Promise<{ candidate: TestUser; recruiter: TestUser; applicationId: string; jobId: string }> {
+async function readyToInterview(
+  jobOptions: { voiceOnly?: boolean } = {}
+): Promise<{ candidate: TestUser; recruiter: TestUser; applicationId: string; jobId: string }> {
   const recruiter = await createUser("RECRUITER", "Acme Corp");
   const candidate = await createUser("CANDIDATE", "Casey");
-  const job = await createJob(recruiter);
+  const job = await createJob(recruiter, jobOptions);
   const resume = await seedResume(candidate);
   const application = await seedApplication(candidate, job.id, resume.id);
   return { candidate, recruiter, applicationId: application.id, jobId: job.id };
@@ -114,7 +116,13 @@ describe("answering", () => {
     }
 
     expect(state.done).toBe(true);
-    expect(state.report).toMatchObject({ summary: "Test summary of the interview.", recommendation: "Recommend — test reason." });
+    // Scores 8, 3, 8, 8, 8: the report is built from them without another AI call
+    expect(state.report.summary).toMatch(/^Averaged 7\/10 over 5 questions/);
+    expect(state.report.recommendation).toMatch(/^Recommend — /);
+    // The warm-up's follow-up is generated on its own; every later question came with the previous score
+    expect(ai.generateNextQuestion).toHaveBeenCalledTimes(1);
+    expect(ai.evaluateAnswer).toHaveBeenCalledTimes(5);
+    expect(vi.mocked(ai.evaluateAnswer).mock.calls.at(-1)?.[2]).toBeUndefined();
     const session = await prisma.interviewSession.findUniqueOrThrow({ where: { id: sessionId } });
     expect(session.status).toBe("COMPLETED");
     expect(session.endedAt).not.toBeNull();
@@ -143,6 +151,8 @@ describe("answering", () => {
   it("saves the answer even when the next question can't be generated, and recovers on retry", async () => {
     const { candidate, applicationId } = await readyToInterview();
     const state = await startAtFirstScored(candidate, applicationId);
+    // Scored, but without a next question, so it falls back to generating one, which fails
+    vi.mocked(ai.evaluateAnswer).mockResolvedValueOnce({ score: 8, feedback: "Test feedback.", aiLikelihood: 25 });
     vi.mocked(ai.generateNextQuestion).mockRejectedValueOnce(new ai.AiServiceError(new Error("quota")));
 
     const pending = await answer(candidate, state.session.id, state.question.id, LONG_ANSWER);
@@ -164,6 +174,24 @@ describe("answering", () => {
     expect(res.status).toBe(503);
     expect(res.body.error).toMatch(/temporarily unavailable/i);
     expect(await prisma.interviewAnswer.count({ where: { questionId: state.question.id } })).toBe(0);
+  });
+
+  it("requires a recording when the recruiter asks for spoken answers", async () => {
+    const { candidate, applicationId } = await readyToInterview({ voiceOnly: true });
+    const overview = await api.get(`/api/interviews/by-application/${applicationId}`).set(auth(candidate.token));
+    expect(overview.body.data.voiceOnly).toBe(true);
+
+    const warmUp = (await start(candidate, applicationId)).body.data;
+    const typed = await answer(candidate, warmUp.session.id, warmUp.question.id, WARM_UP_ANSWER);
+    expect(typed.status).toBe(409);
+    expect(await prisma.interviewAnswer.count()).toBe(0);
+
+    const spoken = await api
+      .post(`/api/interviews/${warmUp.session.id}/answer-audio`)
+      .set(auth(candidate.token))
+      .field("questionId", warmUp.question.id)
+      .attach("audio", Buffer.from("fake webm audio"), { filename: "answer.webm", contentType: "audio/webm" });
+    expect(spoken.status).toBe(200);
   });
 
   it("transcribes a voice answer and keeps the recording for the recruiter", async () => {

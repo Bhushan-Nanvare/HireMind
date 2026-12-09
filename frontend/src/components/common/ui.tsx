@@ -1,6 +1,6 @@
 import type { ReactNode } from "react";
 import { Link } from "react-router-dom";
-import { plural, splitRecommendation } from "../../utils/format";
+import { matchLabel, plural, splitRecommendation } from "../../utils/format";
 import type { SignalSummary } from "../../utils/signals";
 
 type Tone = "slate" | "green" | "amber" | "red" | "blue";
@@ -135,11 +135,17 @@ export function SkillGapList({ gaps }: { gaps: { missingSkill: string; importanc
   );
 }
 
-export function MatchScore({ score }: { score: number | null }) {
+export function MatchScore({ score, aiStatus = "READY" }: { score: number | null; aiStatus?: "READY" | "PENDING" | "FAILED" }) {
+  const note =
+    aiStatus === "PENDING"
+      ? "resume match: the AI service was busy, so it's being retried automatically"
+      : aiStatus === "FAILED"
+        ? "resume match: the analysis couldn't be completed"
+        : "resume match";
   return (
     <div>
-      <p className="text-3xl font-semibold text-slate-900">{score === null ? "—" : `${score}%`}</p>
-      <p className="text-xs text-slate-500">resume match</p>
+      <p className="text-3xl font-semibold text-slate-900">{matchLabel(score, aiStatus)}</p>
+      <p className="text-xs text-slate-500">{note}</p>
     </div>
   );
 }

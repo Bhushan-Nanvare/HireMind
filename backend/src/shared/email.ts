@@ -1,4 +1,4 @@
-﻿import nodemailer from "nodemailer";
+import nodemailer, { type Transporter } from "nodemailer";
 import { logger } from "./logger";
 
 export interface EmailMessage {
@@ -17,41 +17,35 @@ export function appUrl(path: string): string {
 }
 
 /**
- * Sends an email through Gmail SMTP (if configured) or Resend.
- * Without either configured, the email is printed to console in development.
+ * Sends through Gmail SMTP when GMAIL_USER is set, otherwise through Resend when RESEND_API_KEY is set.
+ * With neither, development prints the email here and production logs that it wasn't sent.
  */
 export async function sendEmail(message: EmailMessage): Promise<void> {
-  // Priority 1: Gmail SMTP (if configured)
-  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) {
-    return sendViaGmail(message);
-  }
+  if (process.env.GMAIL_USER && process.env.GMAIL_APP_PASSWORD) return sendViaGmail(message);
+  if (process.env.RESEND_API_KEY) return sendViaResend(message);
 
-  // Priority 2: Resend API (if configured)
-  if (process.env.RESEND_API_KEY) {
-    return sendViaResend(message);
-  }
-
-  // Fallback: Console logging
   if (process.env.NODE_ENV === "production") {
-    logger.warn("Email not sent: Neither Gmail nor Resend configured", { subject: message.subject });
+    logger.warn("Email not sent: no email service is configured", { subject: message.subject });
   } else {
-    console.info(
-      `[email] Not sent (no email service configured)\nTo: ${message.to}\nSubject: ${message.subject}\n\n${message.text}\n`
-    );
+    console.info(`[email] Not sent (no email service configured)
+To: ${message.to}
+Subject: ${message.subject}
+
+${message.text}
+`);
   }
 }
 
-/** Send email via Gmail SMTP */
-async function sendViaGmail(message: EmailMessage): Promise<void> {
-  const transporter = nodemailer.createTransport({
-    service: "gmail",
-    auth: {
-      user: process.env.GMAIL_USER,
-      pass: process.env.GMAIL_APP_PASSWORD,
-    },
-  });
+let gmail: Transporter | undefined;
 
-  await transporter.sendMail({
+async function sendViaGmail(message: EmailMessage): Promise<void> {
+  gmail ??= nodemailer.createTransport({
+    service: "gmail",
+    auth: { user: process.env.GMAIL_USER, pass: process.env.GMAIL_APP_PASSWORD },
+    connectionTimeout: 10_000,
+    socketTimeout: 15_000,
+  });
+  await gmail.sendMail({
     from: process.env.EMAIL_FROM ?? `HireMind <${process.env.GMAIL_USER}>`,
     to: message.to,
     subject: message.subject,
@@ -60,14 +54,10 @@ async function sendViaGmail(message: EmailMessage): Promise<void> {
   });
 }
 
-/** Send email via Resend API */
 async function sendViaResend(message: EmailMessage): Promise<void> {
   const response = await fetch(RESEND_ENDPOINT, {
     method: "POST",
-    headers: { 
-      Authorization: `Bearer ${process.env.RESEND_API_KEY}`, 
-      "Content-Type": "application/json" 
-    },
+    headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
     body: JSON.stringify({
       from: process.env.EMAIL_FROM ?? "HireMind <onboarding@resend.dev>",
       to: [message.to],

@@ -1,105 +1,31 @@
-import { $Enums, Prisma } from "../../generated/prisma";
+import type { $Enums } from "../../../generated/prisma";
 import { prisma } from "../../shared/prisma";
-import { forbidden, notFound } from "../../shared/errors";
+import { notFound } from "../../shared/errors";
 
-export async function getEventsWithCaptures(recruiterId: string, attemptId: string) {
-  const attempt = await prisma.mcqAttempt.findUnique({
-    where: { id: attemptId },
-    include: {
-      application: {
-        include: {
-          jobPosting: { select: { recruiterId: true } },
-        },
-      },
-      events: {
-        where: {
-          OR: [
-            { cameraFrameUrl: { not: null } },
-            { screenshotUrl: { not: null } },
-          ],
-        },
-        orderBy: { createdAt: "asc" },
-      },
-    },
+async function loadOwnedEvent(userId: string, eventId: string) {
+  const event = await prisma.mcqEvent.findFirst({
+    where: { id: eventId, attempt: { application: { jobPosting: { recruiter: { userId } } } } },
+    select: { id: true, cameraFrameUrl: true, screenshotUrl: true },
   });
+  if (!event) throw notFound("Event not found or doesn't belong to you");
+  return event;
+}
 
-  if (!attempt) throw notFound("Attempt not found");
-  if (attempt.application.jobPosting.recruiterId !== recruiterId) {
-    throw forbidden("Not your job posting");
-  }
-
-  return attempt.events;
+export async function getCaptureRef(userId: string, eventId: string, kind: "camera" | "screen"): Promise<string> {
+  const event = await loadOwnedEvent(userId, eventId);
+  const ref = kind === "camera" ? event.cameraFrameUrl : event.screenshotUrl;
+  if (!ref) throw notFound("This capture is no longer available");
+  return ref;
 }
 
 export async function reviewEvent(
-  recruiterId: string,
+  userId: string,
   eventId: string,
-  status: $Enums.ReviewStatus,
-  notes?: string
+  review: { status: Exclude<$Enums.ReviewStatus, "PENDING">; notes?: string | undefined }
 ) {
-  const event = await prisma.mcqEvent.findUnique({
+  await loadOwnedEvent(userId, eventId);
+  await prisma.mcqEvent.update({
     where: { id: eventId },
-    include: {
-      attempt: {
-        include: {
-          application: {
-            include: {
-              jobPosting: { select: { recruiterId: true } },
-            },
-          },
-        },
-      },
-    },
-  });
-
-  if (!event) throw notFound("Event not found");
-  if (event.attempt.application.jobPosting.recruiterId !== recruiterId) {
-    throw forbidden("Not your job posting");
-  }
-
-  return prisma.mcqEvent.update({
-    where: { id: eventId },
-    data: {
-      reviewStatus: status,
-      reviewedBy: recruiterId,
-      reviewedAt: new Date(),
-      ...(notes ? { reviewNotes: notes } : {}),
-    },
-  });
-}
-
-export async function getPendingReviews(recruiterId: string, attemptId?: string) {
-  const where: Prisma.McqEventWhereInput = {
-    reviewStatus: "PENDING",
-    OR: [
-      { cameraFrameUrl: { not: null } },
-      { screenshotUrl: { not: null } },
-    ],
-    attempt: {
-      application: {
-        jobPosting: { recruiterId },
-      },
-    },
-  };
-
-  if (attemptId) {
-    where.attemptId = attemptId;
-  }
-
-  return prisma.mcqEvent.findMany({
-    where,
-    include: {
-      attempt: {
-        include: {
-          application: {
-            include: {
-              candidate: { select: { id: true, fullName: true } },
-              jobPosting: { select: { id: true, title: true } },
-            },
-          },
-        },
-      },
-    },
-    orderBy: { createdAt: "desc" },
+    data: { reviewStatus: review.status, reviewNotes: review.notes || null, reviewedAt: new Date() },
   });
 }

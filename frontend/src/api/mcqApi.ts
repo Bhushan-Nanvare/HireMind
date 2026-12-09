@@ -1,4 +1,5 @@
 import api from "./axiosClient";
+import { getBlob } from "./files";
 
 export interface TestSettings {
   title: string;
@@ -55,8 +56,21 @@ export interface AssessmentResult {
       selected: number[];
       isCorrect: boolean;
     }[];
-    events: { eventType: string; metadata: Record<string, unknown> | null; createdAt: string }[];
+    events: AssessmentEvent[];
   } | null;
+}
+
+export type ReviewStatus = "PENDING" | "LEGITIMATE" | "VIOLATION" | "UNCLEAR";
+
+export interface AssessmentEvent {
+  id: string;
+  eventType: string;
+  metadata: Record<string, unknown> | null;
+  createdAt: string;
+  hasCameraFrame: boolean;
+  hasScreenshot: boolean;
+  reviewStatus: ReviewStatus | null;
+  reviewNotes: string | null;
 }
 
 export interface PaperQuestion {
@@ -73,6 +87,7 @@ export interface AttemptView {
   title: string;
   expiresAt: string;
   secondsLeft: number;
+  tabSwitches: number;
   result: { score: number; total: number; percent: number; passed: boolean } | null;
   questions: PaperQuestion[];
 }
@@ -140,43 +155,32 @@ export type McqEventType =
   | "TAB_SWITCH" | "COPY_PASTE" | "FULLSCREEN_EXIT" | "FULLSCREEN_FAILED" | "WINDOW_BLUR"
   | "NAVIGATION_AWAY" | "CAMERA_DENIED" | "CAMERA_LOST" | "COPY_BLOCKED"
   | "PASTE_BLOCKED" | "RIGHT_CLICK" | "MULTIPLE_FACES" | "FACE_NOT_DETECTED"
-  | "SOUND_DETECTED" | "RESUMED_AFTER_EXIT";
+  | "SOUND_DETECTED";
 
-export type ReviewStatus = "PENDING" | "LEGITIMATE" | "VIOLATION" | "UNCLEAR";
-
-export interface McqEventWithCapture {
-  id: string;
-  eventType: McqEventType;
-  metadata?: Record<string, unknown>;
-  createdAt: string;
-  screenshotUrl?: string;
-  cameraFrameUrl?: string;
-  reviewStatus: ReviewStatus;
-  reviewedBy?: string;
-  reviewedAt?: string;
-  reviewNotes?: string;
+export interface EventResult {
+  tabSwitches: number;
+  tabSwitchLimit: number;
+  submitted: boolean;
 }
 
-export function logAssessmentEvent(
-  attemptId: string, 
-  eventType: McqEventType, 
-  metadata?: Record<string, unknown>,
-  evidence?: { screenshot?: string; cameraFrame?: string }
-) {
-  api.post(`/mcq/attempts/${attemptId}/events`, { eventType, metadata, ...evidence }).catch(() => {});
+/** Records a signal; resolves to the server's tab-switch count, or null if the request failed. */
+export async function logAssessmentEvent(
+  attemptId: string,
+  eventType: McqEventType,
+  metadata?: Record<string, string | number | boolean>,
+  cameraFrame?: string
+): Promise<EventResult | null> {
+  try {
+    return (await api.post(`/mcq/attempts/${attemptId}/events`, { eventType, metadata, cameraFrame })).data.data;
+  } catch {
+    return null;
+  }
 }
 
-export async function getEventsWithCaptures(attemptId: string): Promise<McqEventWithCapture[]> {
-  const res = await api.get(`/mcq/attempts/${attemptId}/events/captures`);
-  return res.data.data;
+export function fetchCapture(eventId: string, kind: "camera" | "screen"): Promise<Blob> {
+  return getBlob(`/mcq/events/${eventId}/capture/${kind}`);
 }
 
-export async function reviewEvent(eventId: string, status: ReviewStatus, notes?: string): Promise<void> {
+export async function reviewEvent(eventId: string, status: Exclude<ReviewStatus, "PENDING">, notes?: string): Promise<void> {
   await api.post(`/mcq/events/${eventId}/review`, { status, notes });
-}
-
-export async function getPendingReviews(attemptId?: string): Promise<McqEventWithCapture[]> {
-  const params = attemptId ? { attemptId } : {};
-  const res = await api.get("/mcq/reviews/pending", { params });
-  return res.data.data;
 }

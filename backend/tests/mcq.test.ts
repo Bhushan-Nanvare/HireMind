@@ -1,4 +1,6 @@
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import fs from "fs";
+import path from "path";
+import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 vi.mock("../src/shared/embeddings", async () => (await import("./helpers/aiMock")).embeddingsMock());
 vi.mock("../src/shared/email", async () => (await import("./helpers/emailMock")).emailMock());
@@ -16,6 +18,9 @@ const settings = {
   passPercent: 60,
   showResult: true,
   published: false,
+  requireCamera: false,
+  tabSwitchLimit: 0,
+  allowFullscreenExit: true,
 };
 
 /** Each question's correct option starts with "right", so a test can find it wherever it was shuffled to. */
@@ -403,5 +408,119 @@ describe("reviewing results", () => {
     expect(before.body.data[0].jobPosting.mcqTest.published).toBe(true);
     expect(before.body.data[0].mcqAttempt).toBeNull();
     expect(after.body.data[0].mcqAttempt.submittedAt).not.toBeNull();
+  });
+});
+
+// A real 1x1 JPEG, so the capture passes the server's image check
+const TINY_JPEG =
+  "data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAP//////////////////////////////////////////////////////////////////////////////////////wgALCAABAAEBAREA/8QAFBABAAAAAAAAAAAAAAAAAAAAAP/aAAgBAQABPxA=";
+
+const sendEvent = (candidate: TestUser, attemptId: string, body: Record<string, unknown>) =>
+  api.post(`/api/mcq/attempts/${attemptId}/events`).set(auth(candidate.token)).send(body);
+
+const storedCaptures = async () =>
+  (await prisma.mcqEvent.findMany({ select: { cameraFrameUrl: true } }))
+    .map((event) => event.cameraFrameUrl)
+    .filter((ref): ref is string => ref !== null);
+
+describe("proctoring", () => {
+  afterAll(async () => {
+    for (const ref of await storedCaptures()) await fs.promises.rm(path.resolve(ref), { force: true });
+  });
+
+  it("counts tab switches on the server, so a reload doesn't reset them, and submits at the limit", async () => {
+    const { candidate, applicationId } = await publishedTest({ overrides: { tabSwitchLimit: 2 } });
+    const paper = (await start(candidate, applicationId)).body.data;
+
+    const first = await sendEvent(candidate, paper.id, { eventType: "TAB_SWITCH" });
+    expect(first.status).toBe(201);
+    expect(first.body.data).toMatchObject({ tabSwitches: 1, tabSwitchLimit: 2, submitted: false });
+
+    const reloaded = (await start(candidate, applicationId)).body.data;
+    expect(reloaded.id).toBe(paper.id);
+    expect(reloaded.tabSwitches).toBe(1);
+
+    const second = await sendEvent(candidate, paper.id, { eventType: "TAB_SWITCH" });
+    expect(second.body.data).toMatchObject({ tabSwitches: 2, submitted: true });
+    const overview = await api.get(`/api/mcq/applications/${applicationId}`).set(auth(candidate.token));
+    expect(overview.body.data.attempt.status).toBe("SUBMITTED");
+  });
+
+  it("only records tab switches when the test sets no limit, which is the default", async () => {
+    const { candidate, applicationId } = await publishedTest();
+    const paper = (await start(candidate, applicationId)).body.data;
+    for (let i = 0; i < 5; i++) await sendEvent(candidate, paper.id, { eventType: "TAB_SWITCH" });
+
+    const last = await sendEvent(candidate, paper.id, { eventType: "TAB_SWITCH" });
+    expect(last.body.data).toMatchObject({ tabSwitches: 6, tabSwitchLimit: 0, submitted: false });
+  });
+
+  it("records coming back after a reload instead of ending the attempt", async () => {
+    const { candidate, applicationId } = await publishedTest();
+    const paper = (await start(candidate, applicationId)).body.data;
+    await prisma.mcqAttempt.update({ where: { id: paper.id }, data: { startedAt: new Date(Date.now() - 10 * 60_000) } });
+
+    const again = await start(candidate, applicationId);
+    expect(again.status).toBe(200);
+    expect(again.body.data.status).toBe("IN_PROGRESS");
+    expect(await prisma.mcqEvent.count({ where: { attemptId: paper.id, eventType: "RESUMED_AFTER_EXIT" } })).toBe(1);
+  });
+
+  it("keeps camera captures private to the job's recruiter, who can review them", async () => {
+    const { recruiter, candidate, applicationId } = await publishedTest();
+    const paper = (await start(candidate, applicationId)).body.data;
+    expect((await sendEvent(candidate, paper.id, { eventType: "MULTIPLE_FACES", cameraFrame: TINY_JPEG })).status).toBe(201);
+    await sendEvent(candidate, paper.id, { eventType: "RIGHT_CLICK" });
+    await submit(candidate, paper.id);
+
+    const result = await api.get(`/api/mcq/applications/${applicationId}/result`).set(auth(recruiter.token));
+    const events: { id: string; eventType: string; hasCameraFrame: boolean; reviewStatus: string | null }[] =
+      result.body.data.attempt.events;
+    const flagged = events.find((event) => event.eventType === "MULTIPLE_FACES")!;
+    expect(flagged).toMatchObject({ hasCameraFrame: true, reviewStatus: "PENDING" });
+    expect(events.find((event) => event.eventType === "RIGHT_CLICK")).toMatchObject({ hasCameraFrame: false, reviewStatus: null });
+    expect(JSON.stringify(result.body)).not.toContain("captures/");
+
+    const image = await api.get(`/api/mcq/events/${flagged.id}/capture/camera`).set(auth(recruiter.token));
+    expect(image.status).toBe(200);
+    expect(image.headers["content-type"]).toBe("image/jpeg");
+    expect(image.headers["cache-control"]).toContain("no-store");
+
+    const [ref] = await storedCaptures();
+    expect((await api.get(`/${ref}`)).status).toBe(404);
+
+    const other = await createUser("RECRUITER", "Other Co");
+    expect((await api.get(`/api/mcq/events/${flagged.id}/capture/camera`).set(auth(other.token))).status).toBe(404);
+    expect((await api.get(`/api/mcq/events/${flagged.id}/capture/camera`).set(auth(candidate.token))).status).toBe(403);
+    const otherReview = await api
+      .post(`/api/mcq/events/${flagged.id}/review`)
+      .set(auth(other.token))
+      .send({ status: "VIOLATION" });
+    expect(otherReview.status).toBe(404);
+
+    const review = await api
+      .post(`/api/mcq/events/${flagged.id}/review`)
+      .set(auth(recruiter.token))
+      .send({ status: "LEGITIMATE", notes: "Someone walked past" });
+    expect(review.status).toBe(200);
+    const reviewed = await prisma.mcqEvent.findUniqueOrThrow({ where: { id: flagged.id } });
+    expect(reviewed).toMatchObject({ reviewStatus: "LEGITIMATE", reviewNotes: "Someone walked past" });
+  });
+
+  it("rejects captures that aren't images, or are too large, without storing anything", async () => {
+    const { candidate, applicationId } = await publishedTest();
+    const paper = (await start(candidate, applicationId)).body.data;
+    const notAnImage = `data:image/jpeg;base64,${Buffer.from("<script>alert(1)</script>").toString("base64")}`;
+    const tooLarge = `data:image/jpeg;base64,${"A".repeat(500_000)}`;
+
+    expect((await sendEvent(candidate, paper.id, { eventType: "TAB_SWITCH", cameraFrame: notAnImage })).status).toBe(400);
+    expect((await sendEvent(candidate, paper.id, { eventType: "TAB_SWITCH", cameraFrame: tooLarge })).status).toBe(400);
+    expect((await sendEvent(candidate, paper.id, { eventType: "NOT_A_SIGNAL" })).status).toBe(400);
+    expect(await prisma.mcqEvent.count({ where: { attemptId: paper.id } })).toBe(0);
+  });
+
+  it("keeps the small body limit everywhere except the event route", async () => {
+    const res = await api.post("/api/auth/login").send({ email: "a@b.co", password: "x".repeat(200_000) });
+    expect(res.status).toBe(413);
   });
 });

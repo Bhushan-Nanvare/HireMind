@@ -46,6 +46,8 @@ export interface AnswerResult extends InterviewState {
 export interface InterviewOverview {
   jobTitle: string;
   companyName: string;
+  /** The recruiter requires spoken answers; typed ones are rejected */
+  voiceOnly: boolean;
   interview: InterviewState | null;
 }
 

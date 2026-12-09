@@ -24,3 +24,10 @@ export function splitRecommendation(recommendation: string): { verdict: string; 
   const [verdict = recommendation, ...rest] = recommendation.split(" — ");
   return { verdict: verdict.trim(), reason: rest.join(" — ").trim() };
 }
+
+/** The resume match as shown in lists: the score, or why there isn't one yet. */
+export function matchLabel(score: number | null, aiStatus: "READY" | "PENDING" | "FAILED" = "READY"): string {
+  if (aiStatus === "PENDING") return "Pending";
+  if (aiStatus === "FAILED" || score === null) return "—";
+  return `${score}%`;
+}

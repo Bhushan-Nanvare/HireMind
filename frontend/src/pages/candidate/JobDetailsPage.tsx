@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link, useParams } from "react-router-dom";
-import { applyToJob, listMyApplications, type ApplicationStatus, type SkillGap } from "../../api/applicationsApi";
+import { applyToJob, listMyApplications, type AiStatus, type ApplicationStatus, type SkillGap } from "../../api/applicationsApi";
 import { getJob } from "../../api/jobsApi";
 import { listMyResumes } from "../../api/resumeApi";
 import { buttonPrimary, inputClass, labelClass } from "../../components/common/styles";
@@ -25,6 +25,7 @@ interface AppliedSummary {
   id: string;
   status: ApplicationStatus;
   matchScore: number | null;
+  aiStatus: AiStatus;
   skillGaps: SkillGap[];
   interviewStatus: string | null;
 }
@@ -49,6 +50,7 @@ export default function JobDetailsPage() {
           id: existing.id,
           status: existing.status,
           matchScore: existing.matchScore,
+          aiStatus: existing.aiStatus,
           skillGaps: existing.skillGaps,
           interviewStatus: existing.interviewSession?.status ?? null,
         }
@@ -99,7 +101,7 @@ export default function JobDetailsPage() {
             <h2 className="font-semibold text-slate-900">You've applied</h2>
             <ApplicationStatusBadge status={applied.status} forCandidate />
           </div>
-          <MatchScore score={applied.matchScore} />
+          <MatchScore score={applied.matchScore} aiStatus={applied.aiStatus} />
           <div>
             <p className="mb-2 text-sm font-medium text-slate-700">Skills to strengthen</p>
             <SkillGapList gaps={applied.skillGaps} />

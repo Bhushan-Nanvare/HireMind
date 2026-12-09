@@ -17,6 +17,8 @@ const envSchema = z
     AI_DRIVER: z.enum(["gemini", "fake"]).default("gemini"),
     /** Generation calls allowed per minute before they queue. The free tier allows 5; 0 disables. */
     GEMINI_GENERATE_RPM: z.coerce.number().int().min(0).max(1000).optional(),
+    GEMINI_MODEL: z.string().optional(),
+    GEMINI_LIGHT_MODEL: z.string().optional(),
     PORT: z.coerce.number().int().positive().default(5000),
     /** Comma-separated browser origins allowed to call the API */
     CORS_ORIGINS: z.string().optional(),
@@ -24,6 +26,9 @@ const envSchema = z
     TRUST_PROXY: z.string().optional(),
     /** The frontend's public URL, used in email links */
     APP_URL: z.string().url("APP_URL must be a full URL, e.g. https://hiremind.vercel.app").optional(),
+    /** Gmail SMTP: use a dedicated account, since an app password opens the whole mailbox */
+    GMAIL_USER: z.string().email("GMAIL_USER must be an email address").optional(),
+    GMAIL_APP_PASSWORD: z.string().optional(),
     RESEND_API_KEY: z.string().optional(),
     EMAIL_FROM: z.string().optional(),
     STORAGE_DRIVER: z.enum(["local", "s3"]).default("local"),
@@ -53,6 +58,10 @@ const envSchema = z
       if (!URL.canParse(origin)) {
         ctx.addIssue({ code: "custom", path: ["CORS_ORIGINS"], message: `"${origin}" is not a valid origin, e.g. https://hiremind.vercel.app` });
       }
+    }
+
+    if (Boolean(env.GMAIL_USER) !== Boolean(env.GMAIL_APP_PASSWORD)) {
+      ctx.addIssue({ code: "custom", path: ["GMAIL_APP_PASSWORD"], message: "GMAIL_USER and GMAIL_APP_PASSWORD must be set together" });
     }
 
     if (env.STORAGE_DRIVER === "s3") {
@@ -90,15 +99,15 @@ function gaps(env: Env): string[] {
     if (env.JWT_SECRET.length < 32) warnings.push("JWT_SECRET is shorter than 32 characters. Use a long random value in production.");
     if (!env.CORS_ORIGINS) warnings.push("CORS_ORIGINS is not set: only the local Vite servers can call the API from a browser.");
   }
-  if (!env.RESEND_API_KEY) {
+  if (!env.GMAIL_USER && !env.RESEND_API_KEY) {
     warnings.push(
       env.NODE_ENV === "production"
-        ? "RESEND_API_KEY is not set: verification, password reset and status emails will NOT be sent."
-        : "RESEND_API_KEY is not set: emails will be printed here instead of sent."
+        ? "No email service is set (GMAIL_USER or RESEND_API_KEY): verification, password reset and status emails will NOT be sent."
+        : "No email service is set (GMAIL_USER or RESEND_API_KEY): emails will be printed here instead of sent."
     );
   }
   if (env.STORAGE_DRIVER === "local" && env.NODE_ENV === "production") {
-    warnings.push("STORAGE_DRIVER is local: uploaded resumes and recordings are lost when the host's disk resets.");
+    warnings.push("STORAGE_DRIVER is local: uploaded resumes, recordings and exam captures are lost when the host's disk resets.");
   }
   return warnings;
 }

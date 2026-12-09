@@ -7,12 +7,12 @@ import * as jobsService from "./jobs.service";
 const jobSchema = z.object({
   title: z.string().trim().min(1, "Title is required").max(200),
   description: z.string().trim().min(1, "Description is required").max(10_000),
+  voiceOnly: z.boolean().optional(),
 });
 const statusSchema = z.object({ status: z.enum(["OPEN", "CLOSED"]) });
 
 export async function createHandler(req: AuthRequest, res: Response) {
-  const { title, description } = jobSchema.parse(req.body);
-  const job = await jobsService.createJob(req.user!.userId, title, description);
+  const job = await jobsService.createJob(req.user!.userId, jobSchema.parse(req.body));
   res.status(201).json({ success: true, data: job });
 }
 
@@ -32,8 +32,7 @@ export async function getOneHandler(req: AuthRequest, res: Response) {
 }
 
 export async function updateHandler(req: AuthRequest, res: Response) {
-  const { title, description } = jobSchema.parse(req.body);
-  const job = await jobsService.updateJob(req.user!.userId, getParam(req, "id"), title, description);
+  const job = await jobsService.updateJob(req.user!.userId, getParam(req, "id"), jobSchema.parse(req.body));
   res.json({ success: true, data: job });
 }
 

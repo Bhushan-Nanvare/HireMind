@@ -9,6 +9,7 @@ import {
   resumeFileHandler,
   answerAudioHandler,
   updateStatusHandler,
+  retryAnalysisHandler,
 } from "./applications.controller";
 
 const router = Router();
@@ -20,5 +21,6 @@ router.get("/:id", authMiddleware, requireRole("RECRUITER"), detailHandler);
 router.get("/:id/resume", authMiddleware, requireRole("RECRUITER"), resumeFileHandler);
 router.get("/:id/answers/:answerId/audio", authMiddleware, requireRole("RECRUITER"), answerAudioHandler);
 router.patch("/:id/status", authMiddleware, requireRole("RECRUITER"), updateStatusHandler);
+router.post("/:id/retry-analysis", authMiddleware, requireRole("RECRUITER"), aiLimiter, retryAnalysisHandler);
 
 export default router;

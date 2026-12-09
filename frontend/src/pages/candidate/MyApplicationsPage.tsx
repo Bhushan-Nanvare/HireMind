@@ -12,7 +12,7 @@ import {
   RecommendationBadge,
   SkillGapList,
 } from "../../components/common/ui";
-import { formatDate } from "../../utils/format";
+import { formatDate, matchLabel } from "../../utils/format";
 import { useApiData } from "../../utils/useApiData";
 import { useDocumentTitle } from "../../utils/useDocumentTitle";
 
@@ -132,7 +132,7 @@ export default function MyApplicationsPage() {
               <div className="mt-4 grid gap-4 sm:grid-cols-[8rem_1fr]">
                 <div>
                   <p className="text-2xl font-semibold text-slate-900">
-                    {application.matchScore === null ? "—" : `${application.matchScore}%`}
+                    {matchLabel(application.matchScore, application.aiStatus)}
                   </p>
                   <p className="text-xs text-slate-500">resume match</p>
                 </div>

@@ -11,6 +11,7 @@ import { PrismaClient } from "../generated/prisma";
 import { splitIntoChunks } from "../src/shared/chunk";
 import { fakeEmbedding } from "../src/shared/aiFake";
 import { DEMO_QUESTIONS } from "./demoQuestions";
+import { PROCTORING_RECRUITER_EMAIL, seedProctoringDemo } from "./seedProctoringDemo";
 
 const prisma = new PrismaClient();
 
@@ -174,7 +175,7 @@ async function main() {
     },
   ];
 
-  const createdJobs = [];
+  const createdJobs: { id: string }[] = [];
   for (const job of JOBS) {
     const created = await prisma.jobPosting.create({
       data: { 
@@ -187,9 +188,14 @@ async function main() {
     });
     createdJobs.push(created);
   }
+  const jobAt = (index: number) => {
+    const job = createdJobs[index];
+    if (!job) throw new Error(`Seed job ${index} is missing`);
+    return job;
+  };
 
-  const backendJob = createdJobs[0];
-  const platformJob = createdJobs[1];
+  const backendJob = jobAt(0);
+  const platformJob = jobAt(1);
 
   const resume = await prisma.resume.create({
     data: {
@@ -336,7 +342,7 @@ async function main() {
   console.log("Creating MCQ assessments with questions...");
   
   // Full Stack Developer job assessment
-  const fullStackJob = createdJobs[3]; // Full Stack Developer (MERN)
+  const fullStackJob = jobAt(3); // Full Stack Developer (MERN)
   await createMCQAssessment(fullStackJob.id, "Full Stack Development Test", [
     {
       text: "Which HTTP method is idempotent and safe?",
@@ -401,7 +407,7 @@ async function main() {
   ]);
 
   // DevOps Engineer assessment
-  const devOpsJob = createdJobs[4]; // DevOps Engineer
+  const devOpsJob = jobAt(4); // DevOps Engineer
   await createMCQAssessment(devOpsJob.id, "DevOps Skills Assessment", [
     {
       text: "What is the purpose of Docker?",
@@ -466,7 +472,7 @@ async function main() {
   ]);
 
   // Data Engineer assessment
-  const dataJob = createdJobs[5]; // Data Engineer
+  const dataJob = jobAt(5); // Data Engineer
   await createMCQAssessment(dataJob.id, "Data Engineering Fundamentals", [
     {
       text: "What is Apache Spark primarily used for?",
@@ -553,7 +559,7 @@ async function main() {
           text: q.text,
           options: q.options,
           correct: q.correct,
-          topic: q.topic,
+          topic: q.topic ?? null,
           position: index,
         },
       });
@@ -562,25 +568,14 @@ async function main() {
     console.log(`  ✓ Created "${title}" with ${questions.length} questions`);
   }
 
+  await seedProctoringDemo(prisma, passwordHash);
+
   console.log(`
-Seeded demo data successfully!
+Seeded demo data. Every account is email-verified and uses the password ${PASSWORD}
 
-  Recruiter: ${RECRUITER_EMAIL}
-  Candidate: ${CANDIDATE_EMAIL}
-  Password for both: ${PASSWORD}
-
-Both accounts are already email-verified.
-
-✅ MCQ Assessments Created:
-  - Full Stack Development Test (10 questions) - Ready to test!
-  - DevOps Skills Assessment (10 questions) - Ready to test!
-  - Data Engineering Fundamentals (10 questions) - Ready to test!
-
-🎯 To test MCQ with camera:
-  1. Login as candidate
-  2. Go to "Jobs" and apply to Full Stack, DevOps, or Data Engineer jobs
-  3. Go to "My Applications"
-  4. Click "Take Assessment" to test camera, proctoring, and MCQ features!
+  ${RECRUITER_EMAIL}   recruiter with jobs, applicants, an interview report and assessments
+  ${CANDIDATE_EMAIL}   candidate: apply to a job with an assessment to try the exam
+  ${PROCTORING_RECRUITER_EMAIL}   recruiter with five finished assessments showing different integrity signals
 `);
 }
 

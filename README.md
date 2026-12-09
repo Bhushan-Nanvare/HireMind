@@ -25,7 +25,7 @@ Recruiters get a ranked shortlist with transcripts, scores, and integrity signal
 ### For Candidates
 - 📄 **Upload PDF resumes** and browse open job listings
 - 🎯 **Match score** — see how well your resume fits each job, plus the specific skills it's missing
-- 🎤 **Adaptive AI interview** — 5 questions that get harder or easier based on each answer (type or speak)
+- 🎤 **Adaptive AI interview** — 5 questions that get harder or easier based on each answer (type or speak; a recruiter can require spoken answers for a role)
 - 💡 **Instant feedback** after every answer and a summary report at the end
 - 🗣️ **Conversational mode** — the interview reads each question aloud and transcribes your spoken answer live (Chrome/Edge)
 - 📝 **Multiple-choice assessments** — timed, randomised per candidate, graded instantly with no AI
@@ -37,6 +37,7 @@ Recruiters get a ranked shortlist with transcripts, scores, and integrity signal
 - ✅ **Shortlist or reject** with one click — the candidate gets an email automatically
 - 🔎 **Candidate pool search** — rank every uploaded resume against a job, with the matching resume section quoted as evidence
 - 🧮 **Assessment builder** — import a question bank from CSV, set the time limit and pass mark, and review per-topic results and per-question statistics
+- 🎥 **Exam proctoring** — optional camera with on-device face detection, fullscreen, and tab switches counted on the server. A still photo is kept only at flagged moments, reviewed privately by the recruiter and deleted after 90 days
 
 ### Platform-Wide
 - 🔐 **Email verification** and **password reset** flows via one-time hashed tokens
@@ -158,8 +159,11 @@ With `npm run seed`, log in with either demo account:
 |---|---|---|
 | Recruiter | `demo-recruiter@hiremind.test` | `demo-password-123` |
 | Candidate | `demo-candidate@hiremind.test` | `demo-password-123` |
+| Recruiter (proctoring demo) | `proctoring-recruiter@hiremind.test` | `demo-password-123` |
 
-Both accounts are pre-verified, with sample jobs and a completed interview ready to explore.
+All accounts are pre-verified, with sample jobs, a completed interview, and five finished assessments that each show a different pattern of integrity signals.
+
+To run against a local database with no AI quota while `.env` points elsewhere, put `DATABASE_URL=...` and `AI_DRIVER=fake` in `backend/.env.local` (gitignored, loaded after `.env`).
 
 ---
 
@@ -174,11 +178,13 @@ Both accounts are pre-verified, with sample jobs and a completed interview ready
 | `GEMINI_API_KEY` | ✅ Production | Without it, matching & interviews fail |
 | `AI_DRIVER` | No | `fake` returns canned AI responses and never calls Gemini (refused in production) |
 | `GEMINI_GENERATE_RPM` | No | Generation calls per minute before they queue. Free tier allows 5 (the default); `0` disables |
+| `GEMINI_MODEL`, `GEMINI_LIGHT_MODEL` | No | Main model (interview questions) and light model (skill gaps, scoring, transcription). Defaults: `gemini-3.6-flash`, `gemini-3.5-flash-lite`. Each has its own free quota |
 | `PORT` | No | Defaults to `5000` |
 | `CORS_ORIGINS` | ✅ Production | Comma-separated browser origins (e.g. your Vercel URL). A trailing slash is tolerated, and `APP_URL`'s origin is always allowed |
 | `APP_URL` | ✅ Production | Frontend's URL — used in email links |
 | `TRUST_PROXY` | Behind proxy | Number of proxy hops (so rate limits see real IPs) |
-| `RESEND_API_KEY` | For real emails | Without it, emails print to console in dev |
+| `GMAIL_USER`, `GMAIL_APP_PASSWORD` | For real emails | Gmail SMTP with an [app password](https://support.google.com/accounts/answer/185833). Use a dedicated account: an app password opens the whole mailbox |
+| `RESEND_API_KEY` | For real emails | Used when Gmail isn't set. With neither, emails print to console in dev |
 | `EMAIL_FROM` | With Resend | e.g. `HireMind <noreply@yourdomain.com>` (domain verified in Resend) |
 | `STORAGE_DRIVER` | No | `local` (default) or `s3` |
 | `S3_BUCKET` | With `s3` | Bucket name |
@@ -315,6 +321,7 @@ All endpoints are under `/api`. Responses follow the envelope: `{ success: true,
 | `GET` | `/applications/:id` | Recruiter (owner) | Applicant detail + transcript |
 | `GET` | `/applications/:id/resume` | Recruiter (owner) | Stream applicant's resume |
 | `PATCH` | `/applications/:id/status` | Recruiter (owner) | Shortlist / Reject / Reset |
+| `POST` | `/applications/:id/retry-analysis` | Recruiter (owner) | Retry a match analysis that failed because the AI service was unavailable |
 
 </details>
 
@@ -343,12 +350,14 @@ All endpoints are under `/api`. Responses follow the envelope: `{ success: true,
 | `POST` | `/mcq/jobs/:jobId/questions/import` | Recruiter (owner) | Import questions from CSV (all rows or none) |
 | `PUT` / `DELETE` | `/mcq/questions/:id` | Recruiter (owner) | Edit / delete a question (locked once a candidate has started) |
 | `GET` | `/mcq/applications/:id/result` | Recruiter (owner) | One candidate's score, breakdown and signals |
+| `GET` | `/mcq/events/:eventId/capture/:kind` | Recruiter (owner) | A photo captured at a flagged moment (`camera` or `screen`) |
+| `POST` | `/mcq/events/:eventId/review` | Recruiter (owner) | Mark a captured moment as fine, unclear or concerning |
 | `GET` | `/mcq/applications/:id` | Candidate | Assessment overview |
 | `POST` | `/mcq/applications/:id/start` | Candidate | Start, or resume, the assessment |
 | `GET` | `/mcq/attempts/:id` | Candidate | The paper with saved selections |
 | `PUT` | `/mcq/attempts/:id/answers/:questionId` | Candidate | Autosave an answer |
 | `POST` | `/mcq/attempts/:id/submit` | Candidate | Submit and grade |
-| `POST` | `/mcq/attempts/:id/events` | Candidate | Report a tab switch or copy |
+| `POST` | `/mcq/attempts/:id/events` | Candidate | Report a signal (optionally with a camera frame); returns the server's tab-switch count |
 
 </details>
 
@@ -435,9 +444,10 @@ erDiagram
 
 | Limit | Details |
 |---|---|
-| **Gemini free-tier quota** | ~5 generate calls/min and ~20/day. One interview uses 11–13 calls. Real use needs billing enabled. |
+| **Gemini free-tier quota** | ~5 generate calls/min and ~20/day per model. An interview uses 5 calls on the main model and 1 on the light one, so about four interviews a day. Real use needs billing enabled. |
 | **Rate limits are in-memory** | They reset on restart. Multiple instances need a shared store (e.g., Redis). |
-| **Resend default sender** | `onboarding@resend.dev` only delivers to the account owner. Verify a domain for real emails. |
+| **Resend default sender** | `onboarding@resend.dev` only delivers to the account owner. Verify a domain, or use Gmail SMTP. |
+| **Signals, not proof** | Proctoring and anti-cheat signals are evidence for a person to review. A spoken answer can still be read aloud, and face detection can miss in poor light. Nothing here rejects a candidate automatically, except a tab-switch limit the recruiter turns on. |
 | **Embeddings in JS** | Cosine similarity is computed in application code, not pgvector. Sufficient for the current scale. |
 
 ---

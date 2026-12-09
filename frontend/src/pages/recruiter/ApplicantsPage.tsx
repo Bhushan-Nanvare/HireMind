@@ -24,7 +24,7 @@ import {
 import { toast } from "../../store/toastStore";
 import { confirmStatusChange, statusChangeMessage } from "../../utils/applicationStatus";
 import { errorMessage } from "../../utils/errors";
-import { formatDate, plural } from "../../utils/format";
+import { formatDate, matchLabel, plural } from "../../utils/format";
 import { summarizeSignals } from "../../utils/signals";
 import { useApiData } from "../../utils/useApiData";
 import { useDocumentTitle } from "../../utils/useDocumentTitle";
@@ -162,7 +162,7 @@ export default function ApplicantsPage() {
                       </div>
                       <div className="text-right">
                         <p className="text-xl font-semibold text-slate-900">
-                          {applicant.matchScore === null ? "—" : `${applicant.matchScore}%`}
+                          {matchLabel(applicant.matchScore, applicant.aiStatus)}
                         </p>
                         <p className="text-xs text-slate-500">match</p>
                       </div>

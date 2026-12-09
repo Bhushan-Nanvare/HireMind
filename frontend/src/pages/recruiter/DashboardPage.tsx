@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from "react";
 import { Link } from "react-router-dom";
-import { createJob, deleteJob, listMyJobs, setJobStatus, updateJob, type OwnJob } from "../../api/jobsApi";
+import { createJob, deleteJob, listMyJobs, setJobStatus, updateJob, type JobInput, type OwnJob } from "../../api/jobsApi";
 import { buttonDanger, buttonPrimary, buttonSecondary, inputClass, labelClass } from "../../components/common/styles";
 import { Card, EmptyState, ErrorMessage, JobStatusBadge, LoadingState, PageHeader } from "../../components/common/ui";
 import { toast } from "../../store/toastStore";
@@ -10,22 +10,21 @@ import { useApiData } from "../../utils/useApiData";
 import { useDocumentTitle } from "../../utils/useDocumentTitle";
 
 function JobForm({
-  initialTitle = "",
-  initialDescription = "",
+  initial,
   submitLabel,
   savingLabel,
   onSubmit,
   onCancel,
 }: {
-  initialTitle?: string;
-  initialDescription?: string;
+  initial?: JobInput;
   submitLabel: string;
   savingLabel: string;
-  onSubmit: (title: string, description: string) => Promise<void>;
+  onSubmit: (input: JobInput) => Promise<void>;
   onCancel: () => void;
 }) {
-  const [title, setTitle] = useState(initialTitle);
-  const [description, setDescription] = useState(initialDescription);
+  const [title, setTitle] = useState(initial?.title ?? "");
+  const [description, setDescription] = useState(initial?.description ?? "");
+  const [voiceOnly, setVoiceOnly] = useState(initial?.voiceOnly ?? false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -34,7 +33,7 @@ function JobForm({
     setSaving(true);
     setError("");
     try {
-      await onSubmit(title.trim(), description.trim());
+      await onSubmit({ title: title.trim(), description: description.trim(), voiceOnly });
     } catch (err) {
       setError(errorMessage(err, "Couldn't save the job. Please try again."));
       setSaving(false);
@@ -71,6 +70,18 @@ function JobForm({
           required
         />
       </div>
+      <label className="flex items-start gap-2 text-sm text-slate-700">
+        <input
+          type="checkbox"
+          checked={voiceOnly}
+          onChange={(e) => setVoiceOnly(e.target.checked)}
+          className="mt-0.5 h-4 w-4 rounded border-slate-300"
+        />
+        <span>
+          Require spoken answers in the AI interview. Candidates without a working microphone won't be able to answer,
+          so only turn this on when speaking is part of the job.
+        </span>
+      </label>
       <ErrorMessage message={error} />
       <div className="flex flex-wrap gap-2">
         <button type="submit" disabled={saving} className={buttonPrimary}>
@@ -95,15 +106,15 @@ export default function RecruiterDashboardPage() {
     jobs.setData((prev) => prev && prev.map((job) => (job.id === updated.id ? updated : job)));
   }
 
-  async function handleCreate(title: string, description: string) {
-    const created = await createJob(title, description);
+  async function handleCreate(input: JobInput) {
+    const created = await createJob(input);
     jobs.setData((prev) => [created, ...(prev ?? [])]);
     setCreating(false);
     toast.success(`"${created.title}" is live.`);
   }
 
-  async function handleUpdate(job: OwnJob, title: string, description: string) {
-    replaceJob(await updateJob(job.id, title, description));
+  async function handleUpdate(job: OwnJob, input: JobInput) {
+    replaceJob(await updateJob(job.id, input));
     setEditingId(null);
     toast.success("Job updated.");
   }
@@ -160,11 +171,10 @@ export default function RecruiterDashboardPage() {
               <Card>
                 {editingId === job.id ? (
                   <JobForm
-                    initialTitle={job.title}
-                    initialDescription={job.description}
+                    initial={job}
                     submitLabel="Save changes"
                     savingLabel="Saving…"
-                    onSubmit={(title, description) => handleUpdate(job, title, description)}
+                    onSubmit={(input) => handleUpdate(job, input)}
                     onCancel={() => setEditingId(null)}
                   />
                 ) : (

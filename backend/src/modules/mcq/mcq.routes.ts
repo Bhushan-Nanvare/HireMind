@@ -1,4 +1,4 @@
-import { Router } from "express";
+import express, { Router } from "express";
 import { authMiddleware, requireRole } from "../../shared/authMiddleware";
 import {
   addQuestionsHandler,
@@ -14,9 +14,8 @@ import {
   startHandler,
   submitHandler,
   updateQuestionHandler,
-  getEventsWithCapturesHandler,
+  captureHandler,
   reviewEventHandler,
-  getPendingReviewsHandler,
 } from "./mcq.controller";
 
 const router = Router();
@@ -30,15 +29,15 @@ router.post("/jobs/:jobId/questions/import", ...recruiter, importQuestionsHandle
 router.put("/questions/:questionId", ...recruiter, updateQuestionHandler);
 router.delete("/questions/:questionId", ...recruiter, deleteQuestionHandler);
 router.get("/applications/:applicationId/result", ...recruiter, recruiterResultHandler);
-router.get("/attempts/:attemptId/events/captures", ...recruiter, getEventsWithCapturesHandler);
+router.get("/events/:eventId/capture/:kind", ...recruiter, captureHandler);
 router.post("/events/:eventId/review", ...recruiter, reviewEventHandler);
-router.get("/reviews/pending", ...recruiter, getPendingReviewsHandler);
 
 router.get("/applications/:applicationId", ...candidate, overviewHandler);
 router.post("/applications/:applicationId/start", ...candidate, startHandler);
 router.get("/attempts/:attemptId", ...candidate, getAttemptHandler);
 router.put("/attempts/:attemptId/answers/:questionId", ...candidate, saveAnswerHandler);
 router.post("/attempts/:attemptId/submit", ...candidate, submitHandler);
-router.post("/attempts/:attemptId/events", ...candidate, eventHandler);
+// Events may carry a camera frame, so this one route gets a larger body limit (app.ts skips its default parser here)
+router.post("/attempts/:attemptId/events", ...candidate, express.json({ limit: "1mb" }), eventHandler);
 
 export default router;

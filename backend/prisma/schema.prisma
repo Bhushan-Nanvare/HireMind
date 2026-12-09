@@ -102,6 +102,8 @@ model JobPosting {
   title        String
   description  String
   status       JobStatus     @default(OPEN)
+  /// When set, interview answers must be spoken recordings; typed answers are rejected
+  voiceOnly    Boolean       @default(false)
   embedding    Float[]
   createdAt    DateTime      @default(now())
   updatedAt    DateTime      @default(now()) @updatedAt
@@ -158,6 +160,10 @@ model Application {
   resumeId         String
   resume           Resume            @relation(fields: [resumeId], references: [id], onDelete: Cascade)
   matchScore       Float?
+  /// PENDING when the match analysis failed (e.g. Gemini quota) and will be retried at aiRetryAt
+  aiStatus         AiStatus          @default(READY)
+  aiAttempts       Int               @default(0)
+  aiRetryAt        DateTime?
   status           ApplicationStatus @default(APPLIED)
   createdAt        DateTime          @default(now())
   updatedAt        DateTime          @default(now()) @updatedAt
@@ -168,6 +174,13 @@ model Application {
   @@unique([candidateId, jobId])
   @@index([jobId])
   @@index([resumeId])
+  @@index([jobId, aiStatus])
+}
+
+enum AiStatus {
+  READY
+  PENDING
+  FAILED
 }
 
 model InterviewSession {
@@ -286,7 +299,8 @@ model McqTest {
   showResult      Boolean       @default(true)
   published       Boolean       @default(false)
   requireCamera   Boolean       @default(true)
-  tabSwitchLimit  Int           @default(3)
+  /// 0 records tab switches without acting on them; above 0, reaching the limit submits the attempt
+  tabSwitchLimit  Int           @default(0)
   allowFullscreenExit Boolean   @default(false)
   createdAt       DateTime      @default(now())
   updatedAt       DateTime      @default(now()) @updatedAt
@@ -354,13 +368,13 @@ model McqEvent {
   eventType      McqEventType
   metadata       Json?
   createdAt      DateTime      @default(now())
+  /// Stored references like Resume.fileUrl ("s3:<key>" or a path under uploads/), served only to the job's recruiter
   screenshotUrl  String?
   cameraFrameUrl String?
-  reviewStatus   ReviewStatus  @default(PENDING)
-  reviewedBy     String?
+  /// Set only for events with a capture; the recruiter marks those after looking at them
+  reviewStatus   ReviewStatus?
   reviewedAt     DateTime?
   reviewNotes    String?
 
   @@index([attemptId])
-  @@index([reviewStatus])
 }

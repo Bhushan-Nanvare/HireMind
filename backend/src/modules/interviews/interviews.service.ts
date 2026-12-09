@@ -6,12 +6,8 @@ import { removeStoredFile } from "../../shared/files";
 import { logger } from "../../shared/logger";
 import { wordSimilarity } from "../../shared/similarity";
 import { storeUpload } from "../../shared/storage";
-import {
-  generateNextQuestion,
-  evaluateAnswer,
-  generateFinalReport,
-  transcribeAudio,
-} from "../../shared/embeddings";
+import { generateNextQuestion, evaluateAnswer, transcribeAudio, type InterviewContext } from "../../shared/embeddings";
+import { buildReport } from "./report";
 
 const TOTAL_QUESTIONS = 5;
 
@@ -141,7 +137,9 @@ function scoredQuestions(session: LoadedSession) {
 
 function answeredHistory(session: LoadedSession) {
   return scoredQuestions(session).flatMap((q) =>
-    q.answer ? [{ question: q.questionText, answer: q.answer.answerText, score: q.answer.score ?? 0 }] : []
+    q.answer
+      ? [{ question: q.questionText, answer: q.answer.answerText, score: q.answer.score ?? 0, feedback: q.answer.feedback }]
+      : []
   );
 }
 
@@ -158,12 +156,23 @@ function findAnswerableQuestion(session: LoadedSession, questionId: string) {
   return question;
 }
 
+function interviewContext(session: LoadedSession, previousQA = answeredHistory(session)): InterviewContext {
+  const { application } = session;
+  return {
+    resumeText: application.resume.parsedText ?? "",
+    jobDescription: application.jobPosting.description,
+    skillGaps: application.skillGaps.map((g) => g.missingSkill),
+    previousQA,
+  };
+}
+
 /**
  * Moves a session to its next actionable step: returns the open question if there is one, otherwise
- * generates the next question or, after the last answer, the final report. This is also what recovers
- * a session where an earlier request saved an answer but failed before generating what comes next.
+ * creates the next question or, after the last answer, the final report. `preparedQuestion` is a question
+ * already written alongside the last answer's score; without one, it is generated here. This is also what
+ * recovers a session where an earlier request saved an answer but failed before creating what comes next.
  */
-async function advanceSession(session: LoadedSession): Promise<InterviewState> {
+async function advanceSession(session: LoadedSession, preparedQuestion?: string): Promise<InterviewState> {
   if (session.status === "COMPLETED") return toState(session, null);
 
   const openQuestion = openQuestionOf(session);
@@ -173,10 +182,7 @@ async function advanceSession(session: LoadedSession): Promise<InterviewState> {
   const history = answeredHistory(session);
 
   if (history.length >= TOTAL_QUESTIONS) {
-    const { summary, recommendation } = await generateFinalReport({
-      jobDescription: application.jobPosting.description,
-      qaHistory: history,
-    });
+    const { summary, recommendation } = buildReport(history);
     try {
       // Nested create: the report and the COMPLETED status are written atomically
       await prisma.interviewSession.update({
@@ -191,13 +197,7 @@ async function advanceSession(session: LoadedSession): Promise<InterviewState> {
   }
 
   const difficulty = nextDifficulty(history.at(-1)?.score);
-  const questionText = await generateNextQuestion({
-    resumeText: application.resume.parsedText ?? "",
-    jobDescription: application.jobPosting.description,
-    skillGaps: application.skillGaps.map((g) => g.missingSkill),
-    previousQA: history,
-    difficulty,
-  });
+  const questionText = preparedQuestion ?? (await generateNextQuestion({ ...interviewContext(session, history), difficulty }));
   try {
     const question = await prisma.interviewQuestion.create({
       data: {
@@ -228,7 +228,7 @@ export async function getInterviewForApplication(userId: string, applicationId: 
     where: { id: applicationId },
     select: {
       candidateId: true,
-      jobPosting: { select: { title: true, recruiter: { select: { companyName: true } } } },
+      jobPosting: { select: { title: true, voiceOnly: true, recruiter: { select: { companyName: true } } } },
       interviewSession: { select: { id: true } },
     },
   });
@@ -244,6 +244,7 @@ export async function getInterviewForApplication(userId: string, applicationId: 
   return {
     jobTitle: application.jobPosting.title,
     companyName: application.jobPosting.recruiter.companyName,
+    voiceOnly: application.jobPosting.voiceOnly,
     interview,
   };
 }
@@ -357,12 +358,19 @@ export async function submitAnswer(userId: string, sessionId: string, input: Ans
   const candidateId = await getCandidateId(userId);
   const session = await loadOwnedSession(candidateId, sessionId);
   const question = findAnswerableQuestion(session, input.questionId);
+  // Checked here rather than in the UI, so the API can't be used to type an answer anyway
+  if (session.application.jobPosting.voiceOnly && !input.audioUrl) {
+    throw conflict("This interview requires a spoken answer. Please record your answer.");
+  }
   const { answerText } = input;
 
   // The warm-up exists only to capture how this candidate speaks naturally, so it is never scored
   // and costs no Gemini call. For the rest: score before saving anything, so a Gemini failure lets
-  // the candidate resubmit the same answer.
-  const evaluation = question.isWarmUp ? null : await evaluateAnswer(question.questionText, answerText);
+  // the candidate resubmit the same answer. Unless this is the last question, the same call writes the next one.
+  const isLast = scoredQuestions(session).length >= TOTAL_QUESTIONS;
+  const evaluation = question.isWarmUp
+    ? null
+    : await evaluateAnswer(question.questionText, answerText, isLast ? undefined : interviewContext(session));
   const score = evaluation?.score ?? null;
   const feedback = evaluation?.feedback ?? null;
   // Very short answers carry no signal, so the estimate is discarded rather than shown
@@ -392,7 +400,7 @@ export async function submitAnswer(userId: string, sessionId: string, input: Ans
 
   const updated = await loadOwnedSession(candidateId, sessionId);
   try {
-    return { ...(await advanceSession(updated)), score, feedback };
+    return { ...(await advanceSession(updated, evaluation?.nextQuestion)), score, feedback };
   } catch (err) {
     // The answer is saved, but the next question or report couldn't be generated. The client offers
     // a retry that calls startInterview, which picks up from exactly this point.

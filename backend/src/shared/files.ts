@@ -1,4 +1,4 @@
-﻿import { pipeline } from "stream/promises";
+import { pipeline } from "stream/promises";
 import type { Response } from "express";
 import { deleteStored, openStored } from "./storage";
 
@@ -16,12 +16,10 @@ export async function sendStoredFile(
   const file = await openStored(ref);
 
   res.setHeader("Content-Type", options.contentType);
+  if (file.size !== undefined) res.setHeader("Content-Length", file.size);
   res.setHeader("Content-Disposition", contentDisposition(options.disposition ?? "inline", options.fileName));
   res.setHeader("Cache-Control", "private, no-store");
-  
-  // Create the readable stream and pipe it to response
-  const stream = file.createReadStream();
-  await pipeline(stream, res);
+  await pipeline(file.stream, res);
 }
 
 /** Deletes a stored upload if it exists. */

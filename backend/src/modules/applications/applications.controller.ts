@@ -48,3 +48,8 @@ export async function updateStatusHandler(req: AuthRequest, res: Response) {
   const application = await applicationsService.updateApplicationStatus(req.user!.userId, getParam(req, "id"), status);
   res.json({ success: true, data: application });
 }
+
+export async function retryAnalysisHandler(req: AuthRequest, res: Response) {
+  const result = await applicationsService.retryAnalysisNow(req.user!.userId, getParam(req, "id"));
+  res.json({ success: true, data: result });
+}

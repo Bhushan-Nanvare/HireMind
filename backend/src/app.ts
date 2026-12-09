@@ -13,6 +13,9 @@ import { apiLimiter } from "./shared/rateLimits";
 
 const DEV_ORIGINS = ["http://localhost:5173", "http://localhost:4173"];
 
+// The only route with a larger body (an exam event can carry a camera frame); it parses its own body
+const EVENT_ROUTE = /^\/api\/mcq\/attempts\/[^/]+\/events$/;
+
 /** A configured origin as browsers send it: no path and no trailing slash, so "https://app.com/" still matches. */
 function toOrigin(value: string): string | null {
   try {
@@ -47,8 +50,8 @@ export function createApp() {
 
   app.use(helmet());
   app.use(cors({ origin: origins }));
-  app.use(express.json({ limit: "10mb" }));
-  app.use("/uploads", express.static("uploads"));
+  const json = express.json({ limit: "100kb" });
+  app.use((req, res, next) => (EVENT_ROUTE.test(req.path) ? next() : json(req, res, next)));
 
   // Before the rate limiter and the request log, so frequent health checks are neither throttled nor noisy
   app.get("/api/health", (_req, res) => res.json({ status: "ok" }));

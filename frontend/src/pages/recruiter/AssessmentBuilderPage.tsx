@@ -29,7 +29,7 @@ const DEFAULTS: TestSettings = {
   showResult: true,
   published: false,
   requireCamera: true,
-  tabSwitchLimit: 3,
+  tabSwitchLimit: 0,
   allowFullscreenExit: false,
 };
 
@@ -152,7 +152,10 @@ function SettingsForm({ jobId, data, onSaved }: { jobId: string; data: BuilderDa
                 onChange={(event) => set("requireCamera", event.target.checked)}
                 className="mt-0.5 h-4 w-4"
               />
-              <span>Require camera — candidates must grant camera access before starting. The feed stays local (not recorded).</span>
+              <span>
+                Require camera and microphone. A still photo is saved when something is flagged (leaving the tab, no face
+                or several faces, loud sound), for you to review. Photos are deleted after 90 days.
+              </span>
             </label>
             <label className="flex items-start gap-2 text-sm text-slate-700">
               <input
@@ -163,7 +166,11 @@ function SettingsForm({ jobId, data, onSaved }: { jobId: string; data: BuilderDa
               />
               <span>Allow leaving fullscreen without a warning. When unchecked, the browser requests fullscreen on start and logs exits.</span>
             </label>
-            {number("test-tab-limit", "Tab switches before auto-submit (0 = unlimited)", "tabSwitchLimit", 50)}
+            {number("test-tab-limit", "Tab switches before auto-submit (0 = record them only)", "tabSwitchLimit", 50)}
+            <p className="text-xs text-slate-500">
+              Switches are counted on the server, so reloading the page doesn't reset them. Recording only is the
+              fairer default: an accidental notification or a slow connection can look like a switch.
+            </p>
           </div>
         </div>
         <ErrorMessage message={error} />
