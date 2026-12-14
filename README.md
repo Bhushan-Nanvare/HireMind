@@ -452,29 +452,4 @@ erDiagram
 
 ---
 
-## 🤝 Contributing
 
-1. **Fork** the repository
-2. **Create a feature branch** — `git checkout -b feature/amazing-feature`
-3. **Follow the conventions** documented in [`ARCHITECTURE.md`](ARCHITECTURE.md#conventions)
-4. **Run the checks** before pushing:
-   ```bash
-   # Backend
-   cd backend && npm run typecheck && npm test
-
-   # Frontend
-   cd frontend && npm run lint && npm run build
-   ```
-5. **Open a Pull Request** — CI will run automatically
-
----
-
-<<<<<<< HEAD
-<div align="center">
-
-**Built with ❤️ by [Bhushan Nanvare](https://github.com/Bhushan-Nanvare)**
-
-</div>
-=======
-
->>>>>>> 13393a44a0412d272b51de95e51e9b7eca9878f1
